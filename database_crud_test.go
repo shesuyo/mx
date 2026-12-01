@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const crudDBDriverName = "mx_crud_stub_test"
@@ -23,6 +24,7 @@ var (
 	crudCountValue = "0"
 	crudQueryErr   error
 	crudExecErr    error
+	crudExecFunc   func(context.Context, string, []driver.NamedValue) (driver.Result, error)
 )
 
 func init() {
@@ -118,10 +120,14 @@ func (crudConn) QueryContext(ctx context.Context, query string, args []driver.Na
 
 func (crudConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	crudMu.Lock()
-	defer crudMu.Unlock()
 	crudExecs = append(crudExecs, query)
-	if crudExecErr != nil {
-		return nil, crudExecErr
+	exec, err := crudExecFunc, crudExecErr
+	crudMu.Unlock()
+	if exec != nil {
+		return exec(ctx, query, args)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return sqlResultStub{id: 17, rows: 2}, nil
 }
@@ -169,6 +175,7 @@ func resetCRUDStubDB(t *testing.T) *DataBase {
 	crudCountValue = "0"
 	crudQueryErr = nil
 	crudExecErr = nil
+	crudExecFunc = nil
 	crudMu.Unlock()
 
 	raw, err := sql.Open(crudDBDriverName, "")
@@ -180,6 +187,7 @@ func resetCRUDStubDB(t *testing.T) *DataBase {
 		crudMu.Lock()
 		crudQueryErr = nil
 		crudExecErr = nil
+		crudExecFunc = nil
 		crudCountValue = "0"
 		crudMu.Unlock()
 	})
@@ -365,6 +373,126 @@ func TestDataBaseQueryExecAndTableMetadataWithStub(t *testing.T) {
 	affected, err := db.Exec("UPDATE user SET name=?", "alice").RowsAffected()
 	if err != nil || affected != 2 {
 		t.Fatalf("DataBase.Exec RowsAffected = %d, %v", affected, err)
+	}
+}
+
+func TestExecContextPropagationAndLogging(t *testing.T) {
+	for _, name := range []string{"database", "table"} {
+		t.Run(name, func(t *testing.T) {
+			db := resetCRUDStubDB(t)
+			log := &extraLogger{}
+			db.log = log
+			execute := db.ExecContext
+			if name == "table" {
+				execute = db.Table("user").Debug().ExecContext
+			} else {
+				db.Debug(true)
+			}
+
+			type contextKey struct{}
+			ctx := context.WithValue(context.Background(), contextKey{}, "request")
+			query := "UPDATE user SET name=? WHERE id=?"
+			wantSQL := "UPDATE user SET name='alice' WHERE id=7"
+			wantArgs := []driver.NamedValue{
+				{Ordinal: 1, Value: "alice"},
+				{Ordinal: 2, Value: int64(7)},
+			}
+			calls := 0
+			crudMu.Lock()
+			crudExecFunc = func(got context.Context, gotQuery string, args []driver.NamedValue) (driver.Result, error) {
+				calls++
+				if got != ctx || gotQuery != query || !reflect.DeepEqual(args, wantArgs) {
+					t.Errorf("context/query/arguments not propagated: %v, %q, %#v", got, gotQuery, args)
+				}
+				return sqlResultStub{id: 17, rows: 2}, nil
+			}
+			crudMu.Unlock()
+
+			var result *SQLResult
+			output := captureStdout(t, func() {
+				result = execute(ctx, query, "alice", 7)
+			})
+			if result.Err() != nil || calls != 1 {
+				t.Fatalf("ExecContext Err() = %v, calls = %d", result.Err(), calls)
+			}
+			if id, err := result.LastInsertId(); err != nil || id != 17 {
+				t.Fatalf("LastInsertId() = %d, %v", id, err)
+			}
+			if rows, err := result.RowsAffected(); err != nil || rows != 2 {
+				t.Fatalf("RowsAffected() = %d, %v", rows, err)
+			}
+			if strings.Count(output, wantSQL) != 1 {
+				t.Fatalf("debug output = %q, want SQL once", output)
+			}
+			if len(log.logs) != 1 || len(log.errs) != 0 || log.logs[0].Sql != wantSQL || log.logs[0].Way != ExecWay || log.logs[0].Err != nil {
+				t.Fatalf("exec logs = %#v, errors = %#v", log.logs, log.errs)
+			}
+		})
+	}
+}
+
+func TestExecContextErrorsAndCancellation(t *testing.T) {
+	driverErr := errors.New("exec failed")
+	for _, name := range []string{"database", "table"} {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "canceled", err: context.Canceled},
+			{name: "deadline", err: context.DeadlineExceeded},
+			{name: "driver", err: driverErr},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				db := resetCRUDStubDB(t)
+				log := &extraLogger{}
+				db.log = log
+				execute := db.ExecContext
+				if name == "table" {
+					execute = db.Table("user").ExecContext
+				}
+				calls := 0
+				crudMu.Lock()
+				crudExecFunc = func(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Result, error) {
+					calls++
+					if tc.name == "deadline" {
+						select {
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						case <-time.After(time.Second):
+							return nil, errors.New("execution context did not expire")
+						}
+					}
+					return nil, driverErr
+				}
+				crudMu.Unlock()
+
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				if tc.name == "canceled" {
+					cancel()
+				}
+				result := execute(ctx, "UPDATE user SET name=?", "alice")
+				if !errors.Is(result.Err(), tc.err) {
+					t.Fatalf("Err() = %v, want %v", result.Err(), tc.err)
+				}
+				if id, err := result.LastInsertId(); id != 0 || !errors.Is(err, tc.err) {
+					t.Fatalf("LastInsertId() = %d, %v; want 0, %v", id, err, tc.err)
+				}
+				if rows, err := result.RowsAffected(); rows != 0 || !errors.Is(err, tc.err) {
+					t.Fatalf("RowsAffected() = %d, %v; want 0, %v", rows, err, tc.err)
+				}
+				wantCalls := 1
+				if tc.name == "canceled" {
+					wantCalls = 0
+				}
+				if calls != wantCalls {
+					t.Fatalf("driver calls = %d, want %d", calls, wantCalls)
+				}
+				if len(log.logs) != 1 || len(log.errs) != 1 || log.logs[0].Way != ExecWay || log.logs[0].Sql != "UPDATE user SET name='alice'" || !errors.Is(log.logs[0].Err, tc.err) || !errors.Is(log.errs[0].Err, tc.err) {
+					t.Fatalf("exec logs = %#v, errors = %#v", log.logs, log.errs)
+				}
+			})
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package mx
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -434,6 +435,23 @@ func (s *Search) RowMap() RowMap {
 	return s.table.Query(query, args...).RowMap()
 }
 
+// RowMapE 底层新版v2实现
+func (s *Search) RowMapE() (RowMap, error) {
+	return s.RowMapContext(context.Background())
+}
+
+// RowMapContext 底层新版v2实现
+func (s *Search) RowMapContext(ctx context.Context) (RowMap, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.noNeedQuery {
+		return RowMap{}, nil
+	}
+	query, args := s.Clone().Parse()
+	return s.table.QueryContext(ctx, query, args...).RowMap()
+}
+
 // Explain 执行 EXPLAIN 查询并返回解析后的执行计划；debug 为 true 时打印 SQL 信息。
 func (s *Search) Explain(debug bool) Explain {
 	if s.noNeedQuery {
@@ -470,6 +488,23 @@ func (s *Search) RowsMap() RowsMap {
 	}
 	query, args := s.Parse()
 	return s.table.Query(query, args...).RowsMap()
+}
+
+// RowsMapE 底层新版v2实现
+func (s *Search) RowsMapE() (RowsMap, error) {
+	return s.RowsMapContext(context.Background())
+}
+
+// RowsMapContext 底层新版v2实现；失败时不返回部分结果。
+func (s *Search) RowsMapContext(ctx context.Context) (RowsMap, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.noNeedQuery {
+		return RowsMap{}, nil
+	}
+	query, args := s.Clone().Parse()
+	return s.table.QueryContext(ctx, query, args...).RowsMap()
 }
 
 // RowMapInterface 执行查询并返回第一行 interface 键值映射；无需查询时返回空 RowMapInterface。

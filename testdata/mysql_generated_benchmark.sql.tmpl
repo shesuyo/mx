@@ -1,0 +1,6 @@
+SELECT id, CONCAT('bench_', id) AS name, 20+MOD(id,50) AS age, 1000+id AS uid,
+       CAST('2026-01-01 10:00:00' AS DATETIME) AS ctime,
+       CAST('2026-01-02 10:00:00' AS DATETIME) AS utime, MOD(id,2) AS is_deleted
+FROM (%s) AS numbers
+WHERE id <= %d
+ORDER BY id

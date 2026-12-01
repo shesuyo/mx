@@ -17,6 +17,9 @@ var (
 )
 
 func init() {
+	if mode := os.Getenv("MX_MYSQL_BENCH"); mode == "1" || mode == "generated" || os.Getenv("MX_MYSQL_TYPES") == "1" {
+		return
+	}
 	if testDSN == "" || os.Getenv("MX_INTEGRATION") != "1" {
 		return
 	}
@@ -88,7 +91,7 @@ func prepareIntegrationFixture(db *DataBase) error {
 		_, _ = db.DB().Exec("SET FOREIGN_KEY_CHECKS = 1")
 	}()
 
-	for _, query := range splitIntegrationFixtureSQL(integrationFixtureSQL) {
+	for _, query := range splitFixtureSQL(integrationFixtureSQL) {
 		if _, err := db.DB().Exec(query); err != nil {
 			return fmt.Errorf("prepare integration fixture: %w; sql: %s", err, query)
 		}
@@ -96,7 +99,7 @@ func prepareIntegrationFixture(db *DataBase) error {
 	return nil
 }
 
-func splitIntegrationFixtureSQL(sql string) []string {
+func splitFixtureSQL(sql string) []string {
 	parts := strings.Split(sql, ";")
 	statements := make([]string, 0, len(parts))
 	for _, part := range parts {

@@ -316,16 +316,32 @@ func (db *DataBase) stack(err error, sql string, args ...any) {
 
 // Query 用于底层查询，一般是SELECT语句
 // Table Query实现直接调用此函数，只维护一个地方。
-func (db *DataBase) Query(sql string, args ...any) *SQLRows {
+func (db *DataBase) Query(query string, args ...any) *SQLRows {
+	rows, err := db.queryContext(context.Background(), query, args...)
+	return &SQLRows{rows: rows, err: err, driver: db.Driver}
+}
+
+// QueryV2 执行查询，返回默认携带错误的新版结果读取器。
+func (db *DataBase) QueryV2(query string, args ...any) *SQLRowsV2 {
+	return db.QueryContext(context.Background(), query, args...)
+}
+
+// QueryContext 将取消和超时传到底层查询，结果由 SQLRowsV2 消费。
+func (db *DataBase) QueryContext(ctx context.Context, query string, args ...any) *SQLRowsV2 {
+	rows, err := db.queryContext(ctx, query, args...)
+	return &SQLRowsV2{rows: rows, err: err}
+}
+
+func (db *DataBase) queryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	st := time.Now()
-	db.LogSQL(sql, args...)
-	rows, err := db.DB().Query(sql, args...)
+	db.LogSQL(query, args...)
+	rows, err := db.DB().QueryContext(ctx, query, args...)
 	if err != nil {
-		db.stack(err, sql, args...)
+		db.stack(err, query, args...)
 	}
 	if db.log != nil {
 		lsd := LogSqlData{
-			Sql:      getFullSQL(sql, args...),
+			Sql:      getFullSQL(query, args...),
 			Duration: time.Since(st),
 			Callers:  getCallers(),
 			Err:      err,
@@ -336,20 +352,25 @@ func (db *DataBase) Query(sql string, args ...any) *SQLRows {
 		}
 		db.log.LogSql(lsd)
 	}
-	return &SQLRows{rows: rows, err: err, driver: db.Driver}
+	return rows, err
 }
 
 // Exec 用于底层执行，一般是INSERT INTO、DELETE、UPDATE。
-func (db *DataBase) Exec(sql string, args ...any) *SQLResult {
+func (db *DataBase) Exec(query string, args ...any) *SQLResult {
+	return db.ExecContext(context.Background(), query, args...)
+}
+
+// ExecContext 将取消和超时传到底层执行，并返回执行结果。
+func (db *DataBase) ExecContext(ctx context.Context, query string, args ...any) *SQLResult {
 	st := time.Now()
-	db.LogSQL(sql, args...)
-	ret, err := db.DB().Exec(sql, args...)
+	db.LogSQL(query, args...)
+	ret, err := db.DB().ExecContext(ctx, query, args...)
 	if err != nil {
-		db.stack(err, sql, args...)
+		db.stack(err, query, args...)
 	}
 	if db.log != nil {
 		lsd := LogSqlData{
-			Sql:      getFullSQL(sql, args...),
+			Sql:      getFullSQL(query, args...),
 			Duration: time.Since(st),
 			Callers:  getCallers(),
 			Err:      err,

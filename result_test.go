@@ -244,6 +244,9 @@ func TestRowsMapInterface_Sort(t *testing.T) {
 
 func TestSQLResultDelegatesAndReturnsStoredErrors(t *testing.T) {
 	ok := &SQLResult{result: sqlResultStub{id: 9, rows: 3}}
+	if err := ok.Err(); err != nil {
+		t.Fatalf("Err() = %v, want nil", err)
+	}
 	if got, err := ok.LastInsertId(); err != nil || got != 9 {
 		t.Fatalf("LastInsertId() = %d, %v; want 9, nil", got, err)
 	}
@@ -253,6 +256,9 @@ func TestSQLResultDelegatesAndReturnsStoredErrors(t *testing.T) {
 
 	wantErr := errors.New("boom")
 	failed := &SQLResult{err: wantErr}
+	if err := failed.Err(); !errors.Is(err, wantErr) {
+		t.Fatalf("Err() = %v, want %v", err, wantErr)
+	}
 	if got, err := failed.LastInsertId(); !errors.Is(err, wantErr) || got != 0 {
 		t.Fatalf("LastInsertId() = %d, %v; want 0, %v", got, err, wantErr)
 	}

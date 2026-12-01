@@ -27,6 +27,11 @@ type SQLResult struct {
 	err    error
 }
 
+// Err 返回 SQL 执行阶段的错误。
+func (r *SQLResult) Err() error {
+	return r.err
+}
+
 func (r *SQLResult) LastInsertId() (int64, error) {
 	if r.err != nil {
 		return 0, r.err

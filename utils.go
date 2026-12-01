@@ -665,7 +665,7 @@ func scanReflectValue(v reflect.Value, bs []byte) (bool, error) {
 	if !v.CanAddr() || !v.Addr().CanInterface() {
 		return false, nil
 	}
-	scanner, ok := v.Addr().Interface().(sql.Scanner)
+	scanner, ok := reflect.TypeAssert[sql.Scanner](v.Addr())
 	if !ok {
 		return false, nil
 	}

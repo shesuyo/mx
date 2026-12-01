@@ -1,6 +1,7 @@
 package mx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -914,6 +915,18 @@ func (t *Table) Struct(v any) error {
 	return nil
 }
 
+// StructContext 底层新版v2实现
+func (t *Table) StructContext(ctx context.Context, v any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.Search.noNeedQuery {
+		return (&SQLRowsV2{}).Struct(v)
+	}
+	query, args := t.Search.Clone().Parse()
+	return t.QueryContext(ctx, query, args...).Struct(v)
+}
+
 type structFieldPlan struct {
 	fieldIndex []int
 	colIndex   int
@@ -1290,11 +1303,29 @@ func (t *Table) Query(sql string, args ...any) *SQLRows {
 	return t.DataBase.Query(sql, args...)
 }
 
-func (t *Table) Exec(sql string, args ...any) *SQLResult {
+// QueryV2 底层新版v2实现
+func (t *Table) QueryV2(query string, args ...any) *SQLRowsV2 {
+	return t.QueryContext(context.Background(), query, args...)
+}
+
+// QueryContext 底层新版v2实现
+func (t *Table) QueryContext(ctx context.Context, query string, args ...any) *SQLRowsV2 {
 	if t.Search.debug && !t.DataBase.debug {
-		mxlog(getFullSQL(sql, args...))
+		mxlog(getFullSQL(query, args...))
 	}
-	return t.DataBase.Exec(sql, args...)
+	return t.DataBase.QueryContext(ctx, query, args...)
+}
+
+func (t *Table) Exec(query string, args ...any) *SQLResult {
+	return t.ExecContext(context.Background(), query, args...)
+}
+
+// ExecContext 底层新版v2实现
+func (t *Table) ExecContext(ctx context.Context, query string, args ...any) *SQLResult {
+	if t.Search.debug && !t.DataBase.debug {
+		mxlog(getFullSQL(query, args...))
+	}
+	return t.DataBase.ExecContext(ctx, query, args...)
 }
 
 type QueryFunc func(*Table)
