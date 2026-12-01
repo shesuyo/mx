@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -381,6 +383,62 @@ func (t *Table) CreateOrUpdate(m map[string]any, keys ...string) error {
 		return err
 	}
 	return nil
+}
+
+// Upsert 插入一行，遇到 MySQL 主键或唯一键冲突时，用 row 中的值覆盖指定列。
+// 核心使用语法：ON DUPLICATE KEY UPDATE
+func (t *Table) Upsert(row map[string]any, updateFields ...string) error {
+	return t.UpsertContext(context.Background(), row, updateFields...)
+}
+
+// UpsertContext
+func (t *Table) UpsertContext(ctx context.Context, row map[string]any, updateFields ...string) error {
+	switch {
+	case t.Driver != "" && t.Driver != "mysql":
+		return fmt.Errorf("%w: Upsert 仅支持 MySQL，当前驱动为 %q", errors.ErrUnsupported, t.Driver)
+	case ctx == nil:
+		return fmt.Errorf("%w: UpsertContext 需要非空上下文", ErrArgs)
+	case len(t.whereConditions) > 0 || t.noNeedQuery:
+		return fmt.Errorf("%w: Upsert 不支持 Where 条件", ErrArgs)
+	case len(row) == 0 || len(updateFields) == 0:
+		return fmt.Errorf("%w: Upsert 需要插入数据和至少一个更新列", ErrArgs)
+	}
+
+	columns := slices.Sorted(maps.Keys(row))
+	args := make([]any, 0, len(columns)+len(updateFields))
+	for i, field := range columns {
+		if field == "" {
+			return fmt.Errorf("%w: Upsert 列名为空", ErrArgs)
+		}
+		args = append(args, row[field])
+		columns[i] = quoteMySQLIdentifier(field)
+	}
+
+	assignments := make([]string, 0, len(updateFields))
+	seen := make(map[string]bool, len(updateFields))
+	for _, field := range updateFields {
+		name := strings.ToLower(field)
+		value, ok := row[field]
+		switch {
+		case name == "id":
+			return fmt.Errorf("%w: Upsert 更新列不能包含 id", ErrArgs)
+		case !ok:
+			return fmt.Errorf("%w: Upsert 插入数据缺少更新列 %q", ErrArgs, field)
+		case seen[name]:
+			return fmt.Errorf("%w: Upsert 更新列 %q 重复", ErrArgs, field)
+		}
+		seen[name] = true
+		assignments = append(assignments, quoteMySQLIdentifier(field)+" = ?")
+		args = append(args, value)
+	}
+
+	query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON DUPLICATE KEY UPDATE %s",
+		quoteMySQLIdentifier(t.tableName), strings.Join(columns, ", "), placeholder(len(columns)), strings.Join(assignments, ", "))
+	return t.ExecContext(ctx, query, args...).Err()
+}
+
+func quoteMySQLIdentifier(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }
 
 // Read 查找单条数据

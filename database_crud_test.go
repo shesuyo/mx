@@ -496,6 +496,97 @@ func TestExecContextErrorsAndCancellation(t *testing.T) {
 	}
 }
 
+func TestTableUpsertContext(t *testing.T) {
+	db := resetCRUDStubDB(t)
+	db.Driver = "mysql"
+	table := db.Table("order`detail")
+	ctx := t.Context()
+	row := map[string]any{
+		"code":         "A'1",
+		"id":           17,
+		"display`name": "",
+		"times":        0,
+	}
+	wantSQL := "INSERT INTO `order``detail` (`code`, `display``name`, `id`, `times`) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE `times` = ?, `display``name` = ?"
+	wantArgs := []driver.NamedValue{
+		{Ordinal: 1, Value: "A'1"}, {Ordinal: 2, Value: ""}, {Ordinal: 3, Value: int64(17)},
+		{Ordinal: 4, Value: int64(0)}, {Ordinal: 5, Value: int64(0)}, {Ordinal: 6, Value: ""},
+	}
+	crudMu.Lock()
+	crudExecFunc = func(got context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+		if got != ctx || query != wantSQL || !reflect.DeepEqual(args, wantArgs) {
+			t.Errorf("UpsertContext got ctx=%v, sql=%q, args=%#v", got, query, args)
+		}
+		return driver.ResultNoRows, nil
+	}
+	crudMu.Unlock()
+	if err := table.UpsertContext(ctx, row, "times", "display`name"); err != nil {
+		t.Fatal(err)
+	}
+	crudMu.Lock()
+	defer crudMu.Unlock()
+	if len(crudQueries) != 0 || len(crudExecs) != 1 {
+		t.Fatalf("UpsertContext queries=%v, execs=%v", crudQueries, crudExecs)
+	}
+}
+
+func TestTableUpsertValidation(t *testing.T) {
+	db := resetCRUDStubDB(t)
+	table := db.Table("user")
+	row := map[string]any{
+		"ID":   1,
+		"name": "alice",
+	}
+	for _, tc := range []struct {
+		name   string
+		table  *Table
+		row    map[string]any
+		fields []string
+	}{
+		{"empty row", table, nil, []string{"name"}},
+		{"no updates", table, row, nil},
+		{"missing field", table, row, []string{"age"}},
+		{"duplicate field", table, row, []string{"name", "name"}},
+		{"update ID", table, row, []string{"ID"}},
+		{"where", table.Where("cid = ?", 5), row, []string{"name"}},
+		{"empty MustIn", table.MustIn("id", []int{}), row, []string{"name"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.table.Upsert(tc.row, tc.fields...); !errors.Is(err, ErrArgs) {
+				t.Fatalf("Upsert error = %v, want ErrArgs", err)
+			}
+		})
+	}
+	db.Driver = "postgres"
+	if err := table.Upsert(row, "name"); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("Upsert error = %v, want ErrUnsupported", err)
+	}
+	crudMu.Lock()
+	defer crudMu.Unlock()
+	if len(crudQueries) != 0 || len(crudExecs) != 0 {
+		t.Fatalf("invalid Upsert queries=%v, execs=%v", crudQueries, crudExecs)
+	}
+}
+
+func TestTableUpsertErrors(t *testing.T) {
+	table := resetCRUDStubDB(t).Table("user")
+	row := map[string]any{
+		"name": "alice",
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := table.UpsertContext(ctx, row, "name"); err != context.Canceled {
+		t.Fatalf("UpsertContext error = %v, want context.Canceled", err)
+	}
+	wantErr := errors.New("write failed")
+	crudMu.Lock()
+	crudExecErr = wantErr
+	crudMu.Unlock()
+	if err := table.Upsert(row, "name"); err != wantErr {
+		t.Fatalf("Upsert error = %v, want original driver error", err)
+	}
+}
+
 func TestTableCRUDHelpersWithStub(t *testing.T) {
 	db := resetCRUDStubDB(t)
 	table := db.Table("user")

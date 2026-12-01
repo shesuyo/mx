@@ -8,7 +8,7 @@
 
 - 基于 `database/sql`，默认使用 `github.com/go-sql-driver/mysql`
 - 表级链式查询：`Where`、`In`、`MustIn`、`Joins`、`Fields`、`Group`、`Having`、`OrderBy`、`Limit`、`Page`
-- map CRUD：`Create`、`Creates`、`Update`、`Delete`、`Read`、`Reads`、`CreateOrUpdate`
+- map CRUD：`Create`、`Creates`、`Update`、`Delete`、`Read`、`Reads`、`CreateOrUpdate`、`Upsert`
 - 结构体 CRUD：`Create`、`Update`、`Delete`、`Save`、`Struct`
 - 查询结果支持 `RowsMap`、`RowMap`、`RowsMapInterface`、`RowsMapNull`、结构体扫描
 - 支持 `BeforeCreate`、`AfterCreate`、`BeforeUpdate`、`AfterUpdate`、`BeforeDelete`、`AfterDelete`、`AfterFind` 钩子
@@ -214,6 +214,23 @@ err := db.Table("user").CreateOrUpdate(map[string]any{
 	"name":  "Alice",
 }, "email")
 ```
+
+### 按 MySQL 唯一键写入
+
+`Table.Upsert(row, updateFields...)` 用一条 `INSERT ... ON DUPLICATE KEY UPDATE` 插入 `row`。主键或任一唯一索引发生冲突时，仅用本次 `row` 的值覆盖指定列。比如订阅表以 `(appid, openid, template_id)` 为联合唯一键，重复上报时只覆盖 `times`，传 `0` 可以清零。
+
+```go
+err := db.Table("mp_subscribe").Upsert(map[string]any{
+	"appid":       appid,
+	"openid":      openid,
+	"template_id": templateID,
+	"times":       times,
+}, "times")
+```
+
+`row` 至少包含一列。更新列至少指定一个，列名须与 `row` 的键一致且不能重复。`id` 可传作插入值，列入更新字段会返回参数错误。带 `Where` 等筛选条件或空 `MustIn` 的调用也会返回参数错误，可用 `errors.Is(err, mx.ErrArgs)` 判断。
+
+`Table.UpsertContext(ctx, row, updateFields...)` 支持取消和超时。新增、覆盖和重复写入同值均返回 `nil`，驱动及上下文错误原样返回。命中已有行时沿用该行的 ID，InnoDB 分配的自增序号可能跳号。
 
 ## 结构体映射
 

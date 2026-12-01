@@ -407,6 +407,52 @@ func TestCreate(t *testing.T) {
 	UserTable.DeleteID(id)
 }
 
+func TestMySQLTableUpsert(t *testing.T) {
+	requireIntegrationUserTable(t)
+	// 独立连接池始终使用同一连接，关闭时自动释放临时表。
+	database, err := NewDataBase(testDSN, Config{MaxIdleConns: 1, MaxOpenConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.DB().Close() })
+	if err := database.Exec(`CREATE TEMPORARY TABLE mx_upsert_subscription (
+		id BIGINT PRIMARY KEY AUTO_INCREMENT, cid INT NOT NULL, uid INT NOT NULL,
+		times INT NOT NULL, source VARCHAR(20) NOT NULL, UNIQUE KEY (cid, uid)
+	) ENGINE=InnoDB`).Err(); err != nil {
+		t.Fatal(err)
+	}
+	table := database.Table("mx_upsert_subscription")
+	row := map[string]any{
+		"cid":    1,
+		"uid":    2,
+		"times":  1,
+		"source": "first",
+	}
+	if err := table.Upsert(row, "times"); err != nil {
+		t.Fatal(err)
+	}
+	var firstID int64
+	if err := database.DB().QueryRow("SELECT id FROM mx_upsert_subscription").Scan(&firstID); err != nil {
+		t.Fatal(err)
+	}
+	row["times"] = 0
+	row["source"] = "later"
+	for range 2 {
+		if err := table.UpsertContext(t.Context(), row, "times"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count, times int
+	var id int64
+	var source string
+	if err := database.DB().QueryRow("SELECT COUNT(*), MIN(id), MIN(times), MIN(source) FROM mx_upsert_subscription").Scan(&count, &id, &times, &source); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || id != firstID || times != 0 || source != "first" {
+		t.Fatalf("Upsert count=%d id=%d times=%d source=%q, first ID=%d", count, id, times, source, firstID)
+	}
+}
+
 // TestUpdate 测试 Update 方法
 func TestUpdate(t *testing.T) {
 	requireUserColumns(t, "name", "age", "uid")
