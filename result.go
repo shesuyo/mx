@@ -185,16 +185,10 @@ func (rm RowMap) Bool(field ...string) bool {
 		return false
 	}
 	if len(field) > 0 {
-		if rm[field[0]] == "1" {
-			return true
-		}
-		return false
+		return rm[field[0]] == "1"
 	}
 	for _, v := range rm {
-		if v == "1" {
-			return true
-		}
-		return false
+		return v == "1"
 	}
 	return false
 }
@@ -219,18 +213,12 @@ func (rm RowMap) Interface() RowMapInterface {
 
 // HaveRecord return it's have record
 func (rm RowMap) HaveRecord() bool {
-	if len(rm) > 0 {
-		return true
-	}
-	return false
+	return len(rm) > 0
 }
 
 // NotFound return it's not found
 func (rm RowMap) NotFound() bool {
-	if len(rm) == 0 {
-		return true
-	}
-	return false
+	return len(rm) == 0
 }
 
 // Copy return a Copy RowMap
@@ -1399,7 +1387,6 @@ func (r *SQLRows) DoubleSlice() (map[string]int, [][]string) {
 // Deprecated: 该方法主要保留给旧版应用使用。性能不如DoubleSlice。业务侧需要低分配结果时，
 // 请优先使用 DoubleSlice；结构体读取请使用 Table.Struct。
 func (r *SQLRows) TripleByte() (map[string]int, [][][]byte) {
-	cols := make([]string, 0)
 	datas := make([][][]byte, 0)
 	if r.err != nil {
 		return map[string]int{}, datas

@@ -723,8 +723,7 @@ func TestSaveUpdate(t *testing.T) {
 		Age:  29,
 		UID:  9995,
 	}
-	resp, err := UserTable.Save(&user)
-	if err != nil {
+	if _, err := UserTable.Save(&user); err != nil {
 		t.Skipf("Skip test, cannot create test user: %v", err)
 		return
 	}
@@ -732,7 +731,7 @@ func TestSaveUpdate(t *testing.T) {
 	// 更新用户
 	user.Name = "updated_by_save"
 	user.Age = 31
-	resp, err = UserTable.Save(&user)
+	resp, err := UserTable.Save(&user)
 	if err != nil {
 		t.Errorf("Save update failed: %v", err)
 	} else {
