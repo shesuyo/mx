@@ -132,9 +132,10 @@ func (t *Table) IDRow(id any) RowMap {
 	return t.Query(fmt.Sprintf("SELECT * FROM `%s` WHERE id=?", t.tableName), id).RowMap()
 }
 
-/*
-map[string]interface{} 增删改查
-*/
+// SaveResp 是 [Table.Save] 的返回结果。
+// 新增单条记录时，ID 为新记录的主键，
+// 更新单条记录时，RowsAffect 为受影响的行数。
+// 保存切片时，两个字段均为零。
 type SaveResp struct {
 	ID         int
 	RowsAffect int
@@ -466,7 +467,7 @@ func (t *Table) Clone() *Table {
 		newTable.Search = &Search{table: newTable, tableName: t.tableName}
 	} else {
 		newTable.Search = t.Search.Clone()
-		newTable.Search.table = newTable
+	newTable.table = newTable
 	}
 	return newTable
 }
@@ -723,7 +724,7 @@ func (t *Table) Having(query string, args ...any) *Table {
 
 // Count count
 func (t *Table) Count() int {
-	if t.Search.noNeedQuery {
+	if t.noNeedQuery {
 		return 0
 	}
 	s := t.Clone().Search
@@ -903,7 +904,7 @@ func (ms *ModelStruct) setSlice(t *Table, cols map[string]int, datas [][][]byte,
 
 // Struct no auto query
 func (t *Table) Struct(v any) error {
-	if t.Search.noNeedQuery {
+	if t.noNeedQuery {
 		return nil
 	}
 	ms, err := NewModelStruct(v)
@@ -925,7 +926,7 @@ func (t *Table) StructContext(ctx context.Context, v any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if t.Search.noNeedQuery {
+	if t.noNeedQuery {
 		return (&SQLRowsV2{}).Struct(v)
 	}
 	query, args := t.Search.Clone().Parse()
@@ -1123,7 +1124,7 @@ func logStructParseError(method string, rt reflect.Type, err *structParseError) 
 // 自动加载表可能会造成一些性能影响，请使用Struct代替，手动控制子表查询
 // ToStruct auto query
 func (t *Table) ToStruct(v any) error {
-	if t.Search.noNeedQuery {
+	if t.noNeedQuery {
 		return nil
 	}
 	s := t.Search.Clone()

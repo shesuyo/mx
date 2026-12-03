@@ -399,7 +399,7 @@ func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (wa
 			fieldname = strings.ReplaceAll(fieldname, "`", "")
 		}
 
-		if cols, ok := s.table.DataBase.cachedColumns(tablename); ok && cols.HaveColumn(fieldname) {
+		if cols, ok := s.table.cachedColumns(tablename); ok && cols.HaveColumn(fieldname) {
 			warpStr = tablenameCombine + "." + fieldnameCombine
 		} else {
 			warpStr = field
@@ -411,7 +411,7 @@ func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (wa
 		fieldname = field
 		warpStr = field
 		if columns == nil {
-			columns = s.table.DataBase.getColumns
+			columns = s.table.getColumns
 		}
 		cols := columns(tablename)
 		for _, col := range cols {

@@ -159,7 +159,7 @@ func TestEdgeTableMetadataAndCreateOrUpdateError(t *testing.T) {
 	crudCountValue = "1"
 	crudMu.Unlock()
 	ghost := db.Table("ghost")
-	if ghost.Name() != "ghost" || ghost.Search == nil || ghost.Search.table != ghost {
+	if ghost.Name() != "ghost" || ghost.Search == nil || ghost.table != ghost {
 		t.Fatalf("Table missing metadata = %#v", ghost)
 	}
 	crudMu.Lock()
@@ -634,7 +634,7 @@ func TestExtraTableCreateOrUpdateReadAndDateBranches(t *testing.T) {
 	// Search 为空时 Clone 会补一个新的 Search，避免后续链式调用空指针。
 	bare := &Table{DataBase: db, tableName: "user"}
 	cloned := bare.Clone()
-	if cloned == bare || cloned.Search == nil || cloned.Search.table != cloned || cloned.Search.tableName != "user" {
+	if cloned == bare || cloned.Search == nil || cloned.table != cloned || cloned.Search.tableName != "user" {
 		t.Fatalf("Clone bare table = %#v", cloned)
 	}
 

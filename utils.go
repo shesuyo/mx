@@ -497,11 +497,11 @@ func callHookFunc(f reflect.Value) error {
 	return nil
 }
 
-// Time
-// [st,et]
-// st et 开始 结束时刻
-// sday eday 开始日期 结束日期
-// stime etime 每天的这个时刻
+// Time 表示 [Table.WhereTime] 的时间筛选条件
+// 起止时刻 St 和 Et 均包含在查询区间内。
+// Sday 和 Eday 指定日期范围 2020-02-02 到 2020-02-03
+// Smonth 和 Emonth 指定月份范围。 2020-01 到 2020-02
+// Stime 和 Etime 可进一步限定每天的时段
 type Time struct {
 	St     string `json:"st"`
 	Et     string `json:"et"`
@@ -516,10 +516,6 @@ type Time struct {
 }
 
 func (t *Time) Parse() {
-	// st et
-	// sday eday
-	// month
-	// day
 	if t.Sday != "" && t.Eday == "" {
 		t.Eday = t.Sday
 	}

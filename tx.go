@@ -92,7 +92,7 @@ func (t *TxTable) check() error {
 	if err := t.tx.check(); err != nil {
 		return err
 	}
-	if t.table.DataBase.db != t.tx.db.db {
+	if t.table.db != t.tx.db.db {
 		return fmt.Errorf("%w: 表与事务不属于同一连接池", ErrArgs)
 	}
 	return nil
@@ -128,7 +128,7 @@ func (t *TxTable) rows() *SQLRowsV2 {
 	query, args := search.parse(func(name string) Columns {
 		if cols == nil && err == nil {
 			var ok bool
-			if cols, ok = t.table.DataBase.cachedColumns(name); !ok && (t.table.Driver == "" || t.table.Driver == "mysql") {
+		if cols, ok = t.table.cachedColumns(name); !ok && (t.table.Driver == "" || t.table.Driver == "mysql") {
 				var rows RowsMap
 				rows, err = t.tx.Query(columnsQuery, name).RowsMap()
 				if err == nil {

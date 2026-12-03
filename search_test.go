@@ -134,7 +134,7 @@ func TestSearchMustInShortCircuitsEmptyArgs(t *testing.T) {
 			table := newUnitTable("user", "id")
 
 			got := table.MustIn("id", tt.args...)
-			if !got.Search.noNeedQuery {
+	if !got.noNeedQuery {
 				t.Fatal("MustIn should mark empty inputs as noNeedQuery")
 			}
 			if rows := got.RowsMap(); len(rows) != 0 {
@@ -177,7 +177,7 @@ func TestSearchMustInExpandsNonEmptySlice(t *testing.T) {
 	table := newUnitTable("user", "id")
 
 	got := table.MustIn("id", []int{1, 2, 3})
-	if got.Search.noNeedQuery {
+	if got.noNeedQuery {
 		t.Fatal("MustIn should query when slice has values")
 	}
 
@@ -339,11 +339,11 @@ func TestSearchExplicitJoinTableNameAndFieldWrapping(t *testing.T) {
 		"weapon": {"id", "name"},
 	})
 
-	table.Search.TableName("member")
+	table.TableName("member")
 	if table.Search.tableName != "member" {
 		t.Fatalf("TableName did not update search table name")
 	}
-	table.Search.TableName("user")
+	table.TableName("user")
 
 	assertParsed(
 		t,
@@ -501,7 +501,7 @@ func TestTableSimpleHelpersAndDatabaseMetadata(t *testing.T) {
 	if got := db.getColumns("user"); !got.HaveColumn("name") {
 		t.Fatalf("getColumns cached user columns = %#v", got)
 	}
-	if got := db.Table("user"); got.Name() != "user" || !got.HaveColumn("id") || got.Search.table != got {
+	if got := db.Table("user"); got.Name() != "user" || !got.HaveColumn("id") || got.table != got {
 		t.Fatalf("Table(user) = %#v", got)
 	}
 	if got := db.Debug(true); got != db || !db.debug {

@@ -345,7 +345,7 @@ func TestMustIn(t *testing.T) {
 // TestJoins 测试 Joins 方法
 func TestJoins(t *testing.T) {
 	requireUserColumns(t, "id", "name")
-	if !UserTable.DataBase.HaveTable("weapon") {
+	if !UserTable.HaveTable("weapon") {
 		t.Skip("weapon table is not available")
 	}
 	// 假设有 weapon 表
@@ -542,7 +542,7 @@ func TestMySQLTransactionUnboundTable(t *testing.T) {
 		}
 	})
 	rollback := errors.New("仅撤销绑定到事务的写入")
-	err := users.DataBase.TransactionContext(t.Context(), func(tx *Tx) error {
+	err := users.TransactionContext(t.Context(), func(tx *Tx) error {
 		bound := users.WithTx(tx)
 		var err error
 		boundID, err = bound.Create(map[string]any{
