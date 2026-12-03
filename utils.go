@@ -490,7 +490,7 @@ func callFunc(v reflect.Value, name string) error {
 func callHookFunc(f reflect.Value) error {
 	vs := f.Call(nil)
 	if len(vs) == 1 {
-		if err, ok := vs[0].Interface().(error); ok {
+		if err, ok := reflect.TypeAssert[error](vs[0]); ok {
 			return err
 		}
 	}
@@ -581,7 +581,7 @@ func setReflectValue(v reflect.Value, bs []byte) error {
 		return nil
 	}
 	if v.CanAddr() && v.Addr().CanInterface() {
-		if unmarshaler, ok := v.Addr().Interface().(encoding.TextUnmarshaler); ok {
+		if unmarshaler, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
 			return unmarshaler.UnmarshalText(bs)
 		}
 	}

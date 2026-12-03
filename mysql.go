@@ -34,7 +34,7 @@ func mysqlDSNWithDefaults(dsn string) string {
 	if !hasParams {
 		return dsn + "?tinyInt1IsBool=false"
 	}
-	for _, param := range strings.Split(params, "&") {
+	for param := range strings.SplitSeq(params, "&") {
 		if key, _, ok := strings.Cut(param, "="); ok && key == "tinyInt1IsBool" {
 			return dsn // 保留调用方的显式配置及驱动对参数值的校验。
 		}

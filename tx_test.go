@@ -65,7 +65,7 @@ func (c *txTestConn) record(ctx context.Context, q string, args []driver.NamedVa
 func (c *txTestConn) Begin() (driver.Tx, error) {
 	c.d.Lock()
 	defer c.d.Unlock()
-	c.record(nil, "BEGIN", nil)
+	c.record(context.TODO(), "BEGIN", nil)
 	if c.d.beginErr != nil {
 		return nil, c.d.beginErr
 	}
@@ -75,7 +75,7 @@ func (c *txTestConn) Begin() (driver.Tx, error) {
 func (c *txTestConn) Commit() error {
 	c.d.Lock()
 	defer c.d.Unlock()
-	c.record(nil, "COMMIT", nil)
+	c.record(context.TODO(), "COMMIT", nil)
 	if c.d.commitErr == nil {
 		c.d.committed += c.pending
 	}
@@ -85,7 +85,7 @@ func (c *txTestConn) Commit() error {
 func (c *txTestConn) Rollback() error {
 	c.d.Lock()
 	defer c.d.Unlock()
-	c.record(nil, "ROLLBACK", nil)
+	c.record(context.TODO(), "ROLLBACK", nil)
 	c.active, c.pending = false, 0
 	return nil
 }

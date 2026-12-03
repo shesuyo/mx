@@ -321,9 +321,7 @@ func (t *Table) Delete(m map[string]any) (int, error) {
 // 为防止数据错误更新，Update只会更新一条数据。
 func (t *Table) Update(m map[string]any, keys ...string) (int, error) {
 	copied := make(map[string]any, len(m))
-	for k, v := range m {
-		copied[k] = v
-	}
+	maps.Copy(copied, m)
 	m = copied
 	if len(keys) == 0 {
 		keys = append(keys, "id")

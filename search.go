@@ -392,13 +392,13 @@ func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (wa
 		if !strings.Contains(tablename, "`") {
 			tablenameCombine = "`" + tablename + "`"
 		} else {
-			tablename = strings.Replace(tablename, "`", "", -1)
+			tablename = strings.ReplaceAll(tablename, "`", "")
 		}
 
 		if !strings.Contains(fieldname, "`") && fieldname != "*" {
 			fieldnameCombine = "`" + fieldname + "`"
 		} else {
-			fieldname = strings.Replace(fieldname, "`", "", -1)
+			fieldname = strings.ReplaceAll(fieldname, "`", "")
 		}
 
 		if cols, ok := s.table.DataBase.cachedColumns(tablename); ok && cols.HaveColumn(fieldname) {
