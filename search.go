@@ -3,6 +3,7 @@ package mx
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -84,16 +85,25 @@ type Search struct {
 	noNeedQuery bool
 }
 
-// Clone 克隆当前 Search，返回独立的浅拷贝实例。
+// snapshot 复制当前查询。指定了查询字段时，复制期间加读锁，避免 Parse 同时修改 JOIN 条件。
+func (s *Search) snapshot() Search {
+	if len(s.fields) > 0 && s.table != nil && s.table.DataBase != nil && s.table.mm != nil {
+		s.table.mm.RLock()
+		defer s.table.mm.RUnlock()
+	}
+	return *s
+}
+
+// Clone 复制查询条件和参数，原查询和副本可以分别添加条件。
 func (s *Search) Clone() *Search {
-	clone := *s
-	clone.fields = append([]string(nil), s.fields...)
-	clone.joinConditions = append(JoinCons(nil), s.joinConditions...)
-	clone.whereConditions = cloneWhereCons(s.whereConditions)
-	clone.orderbyConditions = append([]string(nil), s.orderbyConditions...)
-	clone.groupConditions = append([]string(nil), s.groupConditions...)
-	clone.havingConditions = cloneWhereCons(s.havingConditions)
-	clone.args = append([]any(nil), s.args...)
+	clone := s.snapshot()
+	clone.fields = append([]string(nil), clone.fields...)
+	clone.joinConditions = append(JoinCons(nil), clone.joinConditions...)
+	clone.whereConditions = cloneWhereCons(clone.whereConditions)
+	clone.orderbyConditions = append([]string(nil), clone.orderbyConditions...)
+	clone.groupConditions = append([]string(nil), clone.groupConditions...)
+	clone.havingConditions = cloneWhereCons(clone.havingConditions)
+	clone.args = append([]any(nil), clone.args...)
 	return &clone
 }
 
@@ -245,22 +255,29 @@ func (s *Search) Having(query string, args ...any) *Search {
 	return s
 }
 
-// Parse 将 Search 中的字段、关联、条件、分组、排序和分页整合成 SQL 语句及参数。
-// SELECT COUNT(*) AS total,cid
-// FROM report
-// WHERE id > 1000000
-// GROUP BY cid
-// HAVING
-// ORDER BY COUNT(*)
-// LIMIT 1
-// OFFSET 1
+// Parse 返回要执行的 SQL 和参数。查询字段用到其他表时，会尝试自动补上 JOIN。
 func (s *Search) Parse() (string, []any) {
+	work := s.snapshot()
+	previous := len(work.joinConditions)
+	query, args := work.parse(nil)
+	if len(work.joinConditions) > previous {
+		// 把自动补上的 JOIN 存回原查询，后面调用 Count 时还能用同样的关联条件。
+		s.table.mm.Lock()
+		s.joinConditions = work.joinConditions
+		s.table.mm.Unlock()
+	}
+	return query, args
+}
+
+func (s *Search) parse(columns func(string) Columns) (string, []any) {
 	if s.noNeedQuery {
 		return "", []any{}
 	}
 	if s.raw {
 		return s.query, s.args
 	}
+	// 让下一次追加 JOIN 时使用新数组，避免覆盖其他查询的 JOIN 条件。
+	s.joinConditions = slices.Clip(s.joinConditions)
 	var (
 		fields       string
 		joins        string
@@ -273,15 +290,13 @@ func (s *Search) Parse() (string, []any) {
 		offset       string
 	)
 	fieldList := append([]string(nil), s.fields...)
-	whereConditions := append([]WhereCon(nil), s.whereConditions...)
-	s.query = ""
-	s.args = []any{}
+	args := []any{}
 	if len(fieldList) == 0 {
 		fields = "*"
 	} else {
 		for i := range fieldList {
 			var tableName string
-			fieldList[i], tableName, _ = s.warpField(fieldList[i])
+			fieldList[i], tableName, _ = s.warpField(fieldList[i], columns)
 			if tableName != s.tableName {
 				if !s.joinConditions.HaveTable(tableName) {
 					s.Joins(tableName)
@@ -293,10 +308,10 @@ func (s *Search) Parse() (string, []any) {
 	for _, joincon := range s.joinConditions {
 		joins += fmt.Sprintf(" LEFT JOIN %s ON %s", joincon.TableName, joincon.Condition)
 	}
-	for _, wherecon := range whereConditions {
+	for _, wherecon := range s.whereConditions {
 		paddingwhere = " WHERE "
 		wheres = append(wheres, wherecon.Query)
-		s.args = append(s.args, wherecon.Args...)
+		args = append(args, wherecon.Args...)
 	}
 	if len(s.groupConditions) > 0 {
 		groupby = " GROUP BY " + strings.Join(s.groupConditions, ",")
@@ -305,7 +320,7 @@ func (s *Search) Parse() (string, []any) {
 		hcs := []string{}
 		for _, c := range s.havingConditions {
 			hcs = append(hcs, c.Query)
-			s.args = append(s.args, c.Args...)
+			args = append(args, c.Args...)
 		}
 		having = " HAVING " + strings.Join(hcs, " AND ")
 	}
@@ -314,13 +329,13 @@ func (s *Search) Parse() (string, []any) {
 	}
 	if s.limit != nil {
 		limit = " LIMIT ?"
-		s.args = append(s.args, s.limit)
+		args = append(args, s.limit)
 	}
 	if s.offset != nil {
 		offset = " OFFSET ?"
-		s.args = append(s.args, s.offset)
+		args = append(args, s.offset)
 	}
-	s.query = fmt.Sprintf("SELECT %s FROM `%s`%s%s%s%s%s%s%s%s",
+	query := fmt.Sprintf("SELECT %s FROM `%s`%s%s%s%s%s%s%s%s",
 		fields,
 		s.tableName,
 		joins,
@@ -332,50 +347,35 @@ func (s *Search) Parse() (string, []any) {
 		limit,
 		offset,
 	)
-	// 如果table进行搜索了(table.RowsMap())，那么table下面所有的条件都会一直使用之前的搜索语句。
-	// s.raw = true
-	return s.query, s.args
+	return query, args
 }
 
-// warpField 包装查询字段名，自动给已知表字段添加反引号并返回表名和字段名。
-// 支持以下字段形式：
-// DISTINCT XX
-// DISTICT XXX.XXX AS aaa
-// XXX.XXX AS aaa
-// COUNT(*) AS total
-// tablename.*
-// DATE_FORMAT(repair.createdtime,'%Y-%m-%d') AS dt
-func (s *Search) warpField(field string) (warpStr string, tablename string, fieldname string) {
+// warpField 给能识别的字段加上反引号，并返回表名和字段名。
+// 例如 DISTINCT user.id AS uid，只处理其中的 user.id。
+func (s *Search) warpField(field string, columns func(string) Columns) (warpStr string, tablename string, fieldname string) {
 	if strings.Contains(field, " ") {
 		if strings.Contains(field, "AS") {
-			// XXX AS XXX
 			sp := strings.Split(field, " ")
 			for i := range sp {
 				if sp[i] == "AS" {
-					sp[i-1], tablename, fieldname = s.warpFieldSingle(sp[i-1])
+					sp[i-1], tablename, fieldname = s.warpFieldSingle(sp[i-1], columns)
 					warpStr = strings.Join(sp, " ")
 					break
 				}
 			}
 		} else {
 			sp := strings.Split(field, " ")
-			sp[len(sp)-1], tablename, fieldname = s.warpFieldSingle(sp[len(sp)-1])
+			sp[len(sp)-1], tablename, fieldname = s.warpFieldSingle(sp[len(sp)-1], columns)
 			warpStr = strings.Join(sp, " ")
 		}
 	} else {
-		return s.warpFieldSingle(field)
+		return s.warpFieldSingle(field, columns)
 	}
 	return
 }
 
-// warpFieldSingle 包装不含空格的单个字段表达式，自动补齐当前表名并添加反引号。
-// 支持 xxx、xxx.xxx、*、COUNT(*)、tablename.* 等形式。
-// 单个属性 id
-// 表名.属性
-// 表名.*
-// COUNT(1)之类的函数
-// DATE_FORMAT(repair.createdtime,'%Y-%m-%d')
-func (s *Search) warpFieldSingle(field string) (warpStr string, tablename string, fieldname string) {
+// warpFieldSingle 给能识别的字段加上表名和反引号。COUNT(*) 这类表达式按原样使用。
+func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (warpStr string, tablename string, fieldname string) {
 	if strings.Contains(field, ".") {
 		sp := strings.Split(field, ".")
 		tablename = sp[0]
@@ -401,18 +401,21 @@ func (s *Search) warpFieldSingle(field string) (warpStr string, tablename string
 			fieldname = strings.Replace(fieldname, "`", "", -1)
 		}
 
-		if s.table.DataBase.HaveTable(tablename) && s.table.DataBase.Table(tablename).HaveColumn(fieldname) {
+		if cols, ok := s.table.DataBase.cachedColumns(tablename); ok && cols.HaveColumn(fieldname) {
 			warpStr = tablenameCombine + "." + fieldnameCombine
 		} else {
 			warpStr = field
 		}
 
 	} else {
-		// 如果没有.
+		// 没写表名时，在当前表里查这个字段。
 		tablename = s.tableName
 		fieldname = field
 		warpStr = field
-		cols := s.table.DataBase.getColumns(tablename)
+		if columns == nil {
+			columns = s.table.DataBase.getColumns
+		}
+		cols := columns(tablename)
 		for _, col := range cols {
 			if col.Name == field {
 				warpStr = "`" + tablename + "`.`" + field + "`"

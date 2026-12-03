@@ -46,7 +46,7 @@ type DataBase struct {
 	db             *sql.DB
 	log            Logger
 
-	mm *sync.RWMutex // 用于tableColumns的读写锁
+	mm *sync.RWMutex // 读写表的字段缓存或 Parse 保存的 JOIN 条件时加锁
 }
 
 // NewDataBase 创建一个新的数据库链接
@@ -213,15 +213,32 @@ func (db *DataBase) haveTablename(tableName string) bool {
 	return ok
 }
 
-// 获取表中所有列名
+// getColumns 返回表的字段信息。缓存里没有时，从数据库读取并放入缓存。
 func (db *DataBase) getColumns(tableName string) Columns {
-	db.mm.RLock()
-	names, ok := db.tableColumns[tableName]
-	db.mm.RUnlock()
-	if ok {
+	if names, ok := db.cachedColumns(tableName); ok {
 		return names
 	}
-	rows := db.Query("SELECT COLUMN_NAME,COLUMN_COMMENT,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE FROM information_schema.`COLUMNS` WHERE table_name= ? ", tableName).RowsMap()
+	cols := columnsFromRows(db.Query(columnsQuery, tableName).RowsMap())
+	db.mm.Lock()
+	defer db.mm.Unlock()
+	if names, ok := db.tableColumns[tableName]; ok {
+		return names
+	}
+	db.tableColumns[tableName] = cols
+	return cols
+}
+
+// columnsQuery 按表名查字段名、类型、注释，以及是否允许 NULL。
+const columnsQuery = "SELECT COLUMN_NAME,COLUMN_COMMENT,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE FROM information_schema.`COLUMNS` WHERE table_name= ? "
+
+func (db *DataBase) cachedColumns(tableName string) (Columns, bool) {
+	db.mm.RLock()
+	defer db.mm.RUnlock()
+	cols, ok := db.tableColumns[tableName]
+	return cols, ok
+}
+
+func columnsFromRows(rows RowsMap) Columns {
 	cols := make(map[string]Column)
 	for _, v := range rows {
 		cols[v["COLUMN_NAME"]] = Column{
@@ -232,13 +249,6 @@ func (db *DataBase) getColumns(tableName string) Columns {
 			IsNullAble: v["IS_NULLABLE"] == "YES",
 		}
 	}
-	db.mm.Lock()
-	if names, ok = db.tableColumns[tableName]; ok {
-		db.mm.Unlock()
-		return names
-	}
-	db.tableColumns[tableName] = cols
-	db.mm.Unlock()
 	return cols
 }
 
@@ -314,10 +324,9 @@ func (db *DataBase) stack(err error, sql string, args ...any) {
 	查询 执行
 */
 
-// Query 用于底层查询，一般是SELECT语句
-// Table Query实现直接调用此函数，只维护一个地方。
+// Query 通过连接池执行 SQL 查询，可以用 RowMap 或 RowsMap 读取结果。
 func (db *DataBase) Query(query string, args ...any) *SQLRows {
-	rows, err := db.queryContext(context.Background(), query, args...)
+	rows, err := db.queryContext(context.Background(), db.db, query, args...)
 	return &SQLRows{rows: rows, err: err, driver: db.Driver}
 }
 
@@ -326,16 +335,21 @@ func (db *DataBase) QueryV2(query string, args ...any) *SQLRowsV2 {
 	return db.QueryContext(context.Background(), query, args...)
 }
 
-// QueryContext 将取消和超时传到底层查询，结果由 SQLRowsV2 消费。
+// QueryContext QueryV2 with ctx
 func (db *DataBase) QueryContext(ctx context.Context, query string, args ...any) *SQLRowsV2 {
-	rows, err := db.queryContext(ctx, query, args...)
+	rows, err := db.queryContext(ctx, db.db, query, args...)
 	return &SQLRowsV2{rows: rows, err: err}
 }
 
-func (db *DataBase) queryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+type sqlExecutor interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, query string, args ...any) (*sql.Rows, error) {
 	st := time.Now()
 	db.LogSQL(query, args...)
-	rows, err := db.DB().QueryContext(ctx, query, args...)
+	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		db.stack(err, query, args...)
 	}
@@ -360,11 +374,15 @@ func (db *DataBase) Exec(query string, args ...any) *SQLResult {
 	return db.ExecContext(context.Background(), query, args...)
 }
 
-// ExecContext 将取消和超时传到底层执行，并返回执行结果。
+// ExecContext exec witdh ctx
 func (db *DataBase) ExecContext(ctx context.Context, query string, args ...any) *SQLResult {
+	return db.execContext(ctx, db.db, query, args...)
+}
+
+func (db *DataBase) execContext(ctx context.Context, conn sqlExecutor, query string, args ...any) *SQLResult {
 	st := time.Now()
 	db.LogSQL(query, args...)
-	ret, err := db.DB().ExecContext(ctx, query, args...)
+	ret, err := conn.ExecContext(ctx, query, args...)
 	if err != nil {
 		db.stack(err, query, args...)
 	}

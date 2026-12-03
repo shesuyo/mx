@@ -2,13 +2,14 @@
 
 `mx` 是一个轻量级、SQL 优先的 Go ORM。它主要面向 MySQL，提供表级链式查询、map CRUD、结构体映射、查询结果转换和常用结果集处理能力。
 
-这个库不试图替代 SQL。简单查询可以用链式 API 提高效率；复杂 SQL、复杂 JOIN、窗口函数、事务和厂商特性，建议直接使用 `db.Query` / `db.Exec` 写 SQL。
+简单查询可以使用链式 API，复杂查询也可以直接写 SQL。需要多条操作一起提交时，使用 `db.Transaction` 或 `db.TransactionContext`。
 
 ## 特性
 
 - 基于 `database/sql`，默认使用 `github.com/go-sql-driver/mysql`
 - 表级链式查询：`Where`、`In`、`MustIn`、`Joins`、`Fields`、`Group`、`Having`、`OrderBy`、`Limit`、`Page`
 - map CRUD：`Create`、`Creates`、`Update`、`Delete`、`Read`、`Reads`、`CreateOrUpdate`、`Upsert`
+- 回调事务支持在同一连接上混用表操作和原始 SQL
 - 结构体 CRUD：`Create`、`Update`、`Delete`、`Save`、`Struct`
 - 查询结果支持 `RowsMap`、`RowMap`、`RowsMapInterface`、`RowsMapNull`、结构体扫描
 - 支持 `BeforeCreate`、`AfterCreate`、`BeforeUpdate`、`AfterUpdate`、`BeforeDelete`、`AfterDelete`、`AfterFind` 钩子
@@ -231,6 +232,37 @@ err := db.Table("mp_subscribe").Upsert(map[string]any{
 `row` 至少包含一列。更新列至少指定一个，列名须与 `row` 的键一致且不能重复。`id` 可传作插入值，列入更新字段会返回参数错误。带 `Where` 等筛选条件或空 `MustIn` 的调用也会返回参数错误，可用 `errors.Is(err, mx.ErrArgs)` 判断。
 
 `Table.UpsertContext(ctx, row, updateFields...)` 支持取消和超时。新增、覆盖和重复写入同值均返回 `nil`，驱动及上下文错误原样返回。命中已有行时沿用该行的 ID，InnoDB 分配的自增序号可能跳号。
+
+## 事务
+
+`db.Transaction(fn)` 和 `db.TransactionContext(ctx, fn)` 使用驱动默认的隔离级别。开启失败时不执行回调。回调返回 `nil` 时提交，提交错误会返回给调用方。回调返回错误时回滚并返回原错误，发生 panic 时回滚后继续抛出。`TransactionContext` 中的所有事务操作沿用传入的 `ctx`。
+
+```go
+users := db.Table("user")
+err := db.TransactionContext(ctx, func(tx *mx.Tx) error {
+	id, err := users.WithTx(tx).Create(map[string]any{
+		"name": "张三",
+	})
+	if err != nil {
+		return err
+	}
+	return tx.Exec("INSERT INTO weapon (user_id, name, lv) VALUES (?, ?, ?)", id, "木剑", "1").Err()
+})
+```
+
+`tq := q.WithTx(tx)` 返回独立的 `*mx.TxTable`，保留 `q` 的已有条件。普通 `Table` 不持有事务。在回调里直接调用 `q.Create(...)` 仍走连接池，写入成功后不会随该事务回滚。需要一起提交的写入应调用 `tq.Create(...)` 或 `tx.Exec(...)`。表必须和事务来自同一个连接池，混用时读写方法会返回可用 `errors.Is(err, mx.ErrArgs)` 判断的错误。回调结束后不要继续使用 `tx` 或 `tq`。
+
+绑定后可以继续调用 `Where`、`WhereID`、`Fields`、`In`、`MustIn`、`NotIn`、`Joins`、`Group`、`Having`、`OrderBy`、`Limit`、`Offset` 和 `Page`。其他筛选方法可以先在原表上调用，例如 `users.WhereDay("ctime", day).WithTx(tx).RowsMap()`。
+
+| 事务操作 | 用法 |
+| --- | --- |
+| 读表 | `tq.RowMap()`、`tq.RowsMap()` 直接返回结果和错误，无记录时返回空映射或空切片。`tq.Struct(&dst)` 返回错误 |
+| 插入 | `tq.Create(row, checks...)` 返回新记录 ID 和错误。查重失败会直接返回错误。`tq.Creates(rows)` 返回批量插入的影响行数和错误 |
+| 更新和删除 | `tq.Update(row, keys...)` 默认按 row 中的 id 更新。`tq.Delete(conditions)` 按传入的条件删除。两者都返回影响行数和错误，链式 Where 不参与写入条件 |
+| MySQL 唯一键写入 | `tq.Upsert(row, updateFields...)` 返回错误，沿用普通表的列校验和唯一键冲突处理规则 |
+| 原始 SQL | `tx.Query(sql, args...)` 的结果可用 `RowMap()`、`RowsMap()` 或 `Struct(&dst)` 读取。`tx.Exec(sql, args...)` 的结果可用 `Err()`、`RowsAffected()` 或 `LastInsertId()` 读取 |
+
+在回调里检查并返回需要回滚的错误。原始查询的结果应在回调内读取，不再读取时调用 `Close()`。事务外的 `q.RowMap()`、`q.RowMapE()`、`db.Query` 和 `db.Exec` 保持原有行为。
 
 ## 结构体映射
 

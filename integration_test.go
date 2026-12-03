@@ -3,6 +3,7 @@ package mx
 import (
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -450,6 +451,120 @@ func TestMySQLTableUpsert(t *testing.T) {
 	}
 	if count != 1 || id != firstID || times != 0 || source != "first" {
 		t.Fatalf("Upsert count=%d id=%d times=%d source=%q, first ID=%d", count, id, times, source, firstID)
+	}
+}
+
+func TestMySQLTransaction(t *testing.T) {
+	requireIntegrationUserTable(t)
+	// MySQL 临时表只有创建它的连接能看到。测试只开一条连接，建表、执行事务和检查结果都用它。
+	database, err := NewDataBase(testDSN, Config{MaxIdleConns: 1, MaxOpenConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.DB().Close() })
+	if err := database.Exec(`CREATE TEMPORARY TABLE mx_tx_entry (
+		id INT PRIMARY KEY AUTO_INCREMENT, code INT NOT NULL UNIQUE, label VARCHAR(30) NOT NULL
+	) ENGINE=InnoDB`).Err(); err != nil {
+		t.Fatal(err)
+	}
+	table := database.Table("mx_tx_entry")
+	rollback := errors.New("撤销业务操作")
+	for _, abort := range []bool{true, false} {
+		err := database.TransactionContext(t.Context(), func(tx *Tx) error {
+			entries := table.WithTx(tx)
+			row := map[string]any{
+				"code":  1,
+				"label": "first",
+			}
+			id, err := entries.Create(row, "code")
+			if err != nil {
+				return err
+			}
+			if _, err = entries.Creates([]map[string]any{
+				{
+					"code":  2,
+					"label": "second",
+				},
+			}); err != nil {
+				return err
+			}
+			if _, err = entries.Update(map[string]any{
+				"id":    id,
+				"label": "updated",
+			}); err != nil {
+				return err
+			}
+			row["label"] = "upserted"
+			if err = entries.Upsert(row, "label"); err != nil {
+				return err
+			}
+			if _, err = entries.Delete(map[string]any{
+				"code": 2,
+			}); err != nil {
+				return err
+			}
+			if err = tx.Exec("UPDATE mx_tx_entry SET label = CONCAT(label, ?) WHERE id = ?", "!", id).Err(); err != nil {
+				return err
+			}
+			got, err := entries.Fields("id", "label").WhereID(id).RowMap()
+			if err != nil || got["label"] != "upserted!" {
+				t.Fatalf("事务内读表 %v, %v", got, err)
+			}
+			var count struct{ Total int }
+			if err = tx.Query("SELECT COUNT(*) AS total FROM mx_tx_entry").Struct(&count); err != nil || count.Total != 1 {
+				t.Fatalf("事务内原始 SQL %v, %v", count, err)
+			}
+			if abort {
+				return rollback
+			}
+			return nil
+		})
+		if abort && err != rollback || !abort && err != nil {
+			t.Fatalf("事务结束 abort=%v, err=%v", abort, err)
+		}
+		rows, err := table.RowsMapE()
+		if err != nil || (abort && len(rows) != 0) || (!abort && (len(rows) != 1 || rows[0]["label"] != "upserted!")) {
+			t.Fatalf("事务结束后 abort=%v, rows=%v, err=%v", abort, rows, err)
+		}
+	}
+}
+
+func TestMySQLTransactionUnboundTable(t *testing.T) {
+	users := requireUserColumns(t, "id", "name")
+	var plainID, boundID int
+	t.Cleanup(func() {
+		for _, id := range []int{plainID, boundID} {
+			if id > 0 {
+				if _, err := users.DeleteID(id); err != nil {
+					t.Errorf("清理测试记录 %d 失败 %v", id, err)
+				}
+			}
+		}
+	})
+	rollback := errors.New("仅撤销绑定到事务的写入")
+	err := users.DataBase.TransactionContext(t.Context(), func(tx *Tx) error {
+		bound := users.WithTx(tx)
+		var err error
+		boundID, err = bound.Create(map[string]any{
+			"name": "mx_tx_rollback",
+		})
+		if err != nil {
+			return err
+		}
+		plainID, err = users.Create(map[string]any{
+			"name": "mx_tx_keep",
+		})
+		if err != nil {
+			return err
+		}
+		return rollback
+	})
+	if err != rollback {
+		t.Fatal(err)
+	}
+	rows, err := users.In("id", plainID, boundID).RowsMapE()
+	if err != nil || len(rows) != 1 || rows[0].Int("id") != plainID || rows[0]["name"] != "mx_tx_keep" {
+		t.Fatalf("回滚后普通表应仅保留 %d，实际 %v, %v", plainID, rows, err)
 	}
 }
 
