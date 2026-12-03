@@ -14,18 +14,16 @@ func (r *SQLRows) dmRowsMap() RowsMap {
 	if r.rows == nil {
 		return rs
 	}
-	defer r.rows.Close()
-	cols, err := r.rows.Columns()
+	defer r.finishRead(r.debug.begin())
+	cols, err := r.columns()
 	if err != nil {
 		return rs
 	}
 	ts, err := r.rows.ColumnTypes()
 	if err != nil {
+		r.debug.note(err)
 		return rs
 	}
-	// for _, t := range ts {
-	// 	fmt.Println(t.Name(), t.DatabaseTypeName(), t.ScanType())
-	// }
 	for i := range cols {
 		cols[i] = strings.ToLower(cols[i])
 	}
@@ -41,7 +39,7 @@ func (r *SQLRows) dmRowsMap() RowsMap {
 				containers = append(containers, &[]byte{})
 			}
 		}
-		if err := r.rows.Scan(containers...); err != nil {
+		if err := r.scan(containers...); err != nil {
 			return RowsMap{}
 		}
 		for i := range cols {

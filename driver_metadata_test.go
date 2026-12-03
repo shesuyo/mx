@@ -186,13 +186,14 @@ func TestDMRowsMapCoversDateTimeAndNull(t *testing.T) {
 	}
 	defer db.Close()
 
-	rows, err := db.Query("SELECT dm rows")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// 达梦适配会把列名转成小写，并按数据库类型格式化日期时间。
-	got := (&SQLRows{driver: "dm", rows: rows}).RowsMap()
+	var out strings.Builder
+	bound := (&DataBase{Driver: "dm", db: db}).WithContext(WithDebugWriter(t.Context(), &out))
+	got := bound.Query("SELECT dm rows").RowsMap()
+	checkDebugSQL(t, out.String(), "SELECT dm rows")
+	if !strings.Contains(out.String(), "[1 row]") {
+		t.Fatalf("达梦查询行数不符 %q", out.String())
+	}
 	want := RowsMap{{
 		"id":         "7",
 		"created_at": "2026-05-14 08:09:10",
@@ -397,9 +398,7 @@ func TestTableBatchDebugCountAndEachAddTableString(t *testing.T) {
 		}
 		table.Query("SELECT quiet").RowsMap()
 	})
-	if output != "SELECT * FROM user WHERE id=1\nUPDATE user SET name='debug'\n" {
-		t.Fatalf("请求 SQL 输出 %q", output)
-	}
+	checkDebugSQL(t, output, "SELECT * FROM user WHERE id=1", "UPDATE user SET name='debug'")
 
 	called := false
 	if got := table.QueryFunc(func(qt *Table) { called = qt == table }); got != table || !called {

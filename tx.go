@@ -72,8 +72,8 @@ func (tx *Tx) Query(query string, args ...any) *SQLRowsV2 {
 	if err := tx.check(); err != nil {
 		return &SQLRowsV2{err: err}
 	}
-	rows, err := tx.db.queryContext(tx.ctx, tx.raw, tx.db.newSQLPreview(query, args))
-	return &SQLRowsV2{rows: rows, err: err}
+	rows, debug, err := tx.db.queryContext(tx.ctx, tx.raw, tx.db.newSQLPreview(query, args))
+	return &SQLRowsV2{rows: rows, err: err, debug: debug}
 }
 
 // TxTable 通过 tx 读写表，读写失败时返回错误。

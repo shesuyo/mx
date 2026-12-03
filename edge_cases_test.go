@@ -755,12 +755,17 @@ func TestExtraNewDataBaseRegisteredPrefixDrivers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.driver, func(t *testing.T) {
-			// 这些分支只验证 DSN 前缀到 driver 名称的选择，不依赖真实数据库服务。
-			db, err := NewDataBase(tt.dsn, Config{Timeout: time.Second})
+			// 使用模拟驱动验证 DSN 前缀和日志配置，不依赖真实数据库服务。
+			logger := &extraLogger{}
+			opts := LogOptions{SkipCallers: true}
+			db, err := NewDataBase(tt.dsn, Config{Timeout: time.Second, Log: logger, LogOptions: opts})
 			if err != nil {
 				t.Fatalf("NewDataBase(%q) error = %v", tt.dsn, err)
 			}
 			defer db.DB().Close()
+			if db.log != logger || db.logOptions != opts {
+				t.Fatalf("%s 未应用日志配置", tt.driver)
+			}
 			if db.Driver != tt.driver || db.tableColumns == nil || db.mm == nil {
 				t.Fatalf("NewDataBase(%q) = driver %q tableColumns %#v mm %#v", tt.dsn, db.Driver, db.tableColumns, db.mm)
 			}

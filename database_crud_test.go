@@ -470,7 +470,7 @@ func TestExecContextPropagationAndLogging(t *testing.T) {
 			if rows, err := result.RowsAffected(); err != nil || rows != 2 {
 				t.Fatalf("RowsAffected() = %d, %v", rows, err)
 			}
-			if strings.Count(output, wantSQL) != 1 {
+			if !strings.HasPrefix(output, "[MX][EXEC][") || strings.Count(output, wantSQL) != 1 {
 				t.Fatalf("debug output = %q, want SQL once", output)
 			}
 			if len(log.logs) != 1 || len(log.errs) != 0 || log.logs[0].Sql != wantSQL || log.logs[0].Way != ExecWay || log.logs[0].Err != nil {
@@ -527,7 +527,8 @@ func TestDebugHTTPRequestsAreIsolated(t *testing.T) {
 		close(start)
 		done.Wait()
 	})
-	if len(driver.calls) != 14 || strings.Count(output, "\n") != 5 || strings.Count(output, "'traced'") != 5 || strings.Contains(output, "quiet") {
+	if len(driver.calls) != 14 || strings.Count(output, "[MX][QUERY][") != 3 || strings.Count(output, "[MX][EXEC][") != 2 ||
+		strings.Count(output, "'traced'") != 5 || strings.Contains(output, "quiet") {
 		t.Fatalf("两次请求共执行 %d 次操作，调试输出 %q", len(driver.calls), output)
 	}
 	for _, sql := range []string{"SELECT 'traced'", "FROM `audit`", "UPDATE `user`", "UPDATE audit", "FROM `user`"} {
@@ -556,8 +557,8 @@ func TestDebugExplicitContextIncludesColumnLookup(t *testing.T) {
 		}
 	})
 	query := "SELECT `uncached`.`id` FROM `uncached`"
-	want := GetFullSQL(columnsQuery, "uncached") + "\n" + query + "\n" + query + " WHERE uncached.id = 3\n"
-	if output != want || len(driver.calls) != 4 || driver.calls[0].ctx != ctx || driver.calls[1].ctx != ctx || driver.calls[2].ctx != ctx || driver.calls[3].ctx != t.Context() {
+	checkDebugSQL(t, output, GetFullSQL(columnsQuery, "uncached"), query, query+" WHERE uncached.id = 3")
+	if len(driver.calls) != 4 || driver.calls[0].ctx != ctx || driver.calls[1].ctx != ctx || driver.calls[2].ctx != ctx || driver.calls[3].ctx != t.Context() {
 		t.Fatalf("字段查询及业务查询的上下文或输出不符，SQL %q，调用 %v", output, driver.calls)
 	}
 }

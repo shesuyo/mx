@@ -20,6 +20,61 @@ type SQLRows struct {
 	driver string
 	rows   *sql.Rows
 	err    error
+	debug  *queryDebug
+}
+
+// Close 释放未读取的结果集。读取方法会自动关闭，重复关闭不会重复输出调试记录。
+func (r *SQLRows) Close() error {
+	err := r.closeRows()
+	r.debug.finish(err)
+	return err
+}
+
+func (r *SQLRows) closeRows() error {
+	if r.rows == nil {
+		return nil
+	}
+	err := r.rows.Close()
+	if r.debug != nil {
+		r.debug.note(r.rows.Err())
+		r.debug.note(err)
+	}
+	return err
+}
+
+func (r *SQLRows) finishRead(debug *queryDebug) {
+	err := r.closeRows()
+	debug.finish(err)
+}
+
+func (r *SQLRows) columns() ([]string, error) {
+	cols, err := r.rows.Columns()
+	if err != nil {
+		r.debug.note(err)
+	}
+	return cols, err
+}
+
+func (r *SQLRows) scan(dest ...any) error {
+	err := r.rows.Scan(dest...)
+	if r.debug != nil {
+		if err == nil {
+			r.debug.rows++
+		} else {
+			r.debug.note(err)
+		}
+	}
+	return err
+}
+
+type debugExecResult struct {
+	sql.Result
+	affected int64
+	err      error
+}
+
+func (r *debugExecResult) RowsAffected() (int64, error) {
+	return r.affected, r.err
 }
 
 type SQLResult struct {
@@ -59,6 +114,7 @@ type (
 
 // Pluck  获取某一列的interface类型
 func (r *SQLRows) Pluck(cn string) []any {
+	defer r.debug.begin().finish(nil)
 	if r.err != nil {
 		return []any{}
 	}
@@ -72,6 +128,7 @@ func (r *SQLRows) Pluck(cn string) []any {
 
 // PluckInt 获取某一列的int类型
 func (r *SQLRows) PluckInt(cn string) []int {
+	defer r.debug.begin().finish(nil)
 	if r.err != nil {
 		return []int{}
 	}
@@ -90,6 +147,7 @@ func (r *SQLRows) PluckInt(cn string) []int {
 
 // PluckString 获取某一列的string类型
 func (r *SQLRows) PluckString(cn string) []string {
+	defer r.debug.begin().finish(nil)
 	if r.err != nil {
 		return []string{}
 	}
@@ -115,9 +173,9 @@ func (r *SQLRows) RowMapInterface() RowMapInterface {
 	if r.rows == nil {
 		return rowMap
 	}
-	defer r.rows.Close()
+	defer r.finishRead(r.debug.begin())
 
-	cols, err := r.rows.Columns()
+	cols, err := r.columns()
 	if err != nil {
 		return rowMap
 	}
@@ -127,7 +185,7 @@ func (r *SQLRows) RowMapInterface() RowMapInterface {
 	}
 
 	if r.rows.Next() {
-		if err := r.rows.Scan(containers...); err != nil {
+		if err := r.scan(containers...); err != nil {
 			return make(RowMapInterface)
 		}
 		for i := range cols {
@@ -149,9 +207,9 @@ func (r *SQLRows) RowsMapInterface() RowsMapInterface {
 	if r.rows == nil {
 		return rs
 	}
-	defer r.rows.Close()
+	defer r.finishRead(r.debug.begin())
 
-	cols, err := r.rows.Columns()
+	cols, err := r.columns()
 	if err != nil {
 		return rs
 	}
@@ -165,7 +223,7 @@ func (r *SQLRows) RowsMapInterface() RowsMapInterface {
 
 	for r.rows.Next() {
 		rowMap := make(map[string]any, len(cols))
-		if err := r.rows.Scan(containers...); err != nil {
+		if err := r.scan(containers...); err != nil {
 			return RowsMapInterface{}
 		}
 		for i := range cols {
@@ -1200,8 +1258,8 @@ func (r *SQLRows) RowsMap() RowsMap {
 	if r.rows == nil {
 		return rs
 	}
-	defer r.rows.Close()
-	cols, err := r.rows.Columns()
+	defer r.finishRead(r.debug.begin())
+	cols, err := r.columns()
 	if err != nil {
 		return rs
 	}
@@ -1214,7 +1272,7 @@ func (r *SQLRows) RowsMap() RowsMap {
 
 	for r.rows.Next() {
 		rowMap := make(RowMap, len(cols))
-		if err := r.rows.Scan(containers...); err != nil {
+		if err := r.scan(containers...); err != nil {
 			return RowsMap{}
 		}
 		for i := range cols {
@@ -1237,8 +1295,8 @@ func (r *SQLRows) RowsMapNull() RowsMapInterface {
 	if r.rows == nil {
 		return rs
 	}
-	defer r.rows.Close()
-	cols, err := r.rows.Columns()
+	defer r.finishRead(r.debug.begin())
+	cols, err := r.columns()
 	if err != nil {
 		return rs
 	}
@@ -1251,7 +1309,7 @@ func (r *SQLRows) RowsMapNull() RowsMapInterface {
 
 	for r.rows.Next() {
 		rowMap := make(map[string]any, len(cols))
-		if err := r.rows.Scan(containers...); err != nil {
+		if err := r.scan(containers...); err != nil {
 			return RowsMapInterface{}
 		}
 		for i := range cols {
@@ -1270,7 +1328,8 @@ func (r *SQLRows) RowsMapNull() RowsMapInterface {
 	return rs
 }
 
-func (r *SQLRows) ToStruct(v any) error {
+func (r *SQLRows) ToStruct(v any) (err error) {
+	defer func(q *queryDebug) { q.finish(err) }(r.debug.begin())
 	cols, data := r.TripleByte()
 	ms, err := NewModelStruct(v)
 	if err != nil {
@@ -1304,9 +1363,9 @@ func (r *SQLRows) RowMap() RowMap {
 	if r.rows == nil {
 		return rowMap
 	}
-	defer r.rows.Close()
+	defer r.finishRead(r.debug.begin())
 
-	cols, err := r.rows.Columns()
+	cols, err := r.columns()
 	if err != nil {
 		return rowMap
 	}
@@ -1316,7 +1375,7 @@ func (r *SQLRows) RowMap() RowMap {
 	}
 
 	if r.rows.Next() {
-		if err := r.rows.Scan(containers...); err != nil {
+		if err := r.scan(containers...); err != nil {
 			return RowMap{}
 		}
 		for i := range cols {
@@ -1338,8 +1397,8 @@ func (r *SQLRows) DoubleSlice() (map[string]int, [][]string) {
 	if r.rows == nil {
 		return map[string]int{}, datas
 	}
-	defer r.rows.Close()
-	cols, err := r.rows.Columns()
+	defer r.finishRead(r.debug.begin())
+	cols, err := r.columns()
 	if err != nil {
 		return map[string]int{}, datas
 	}
@@ -1349,7 +1408,7 @@ func (r *SQLRows) DoubleSlice() (map[string]int, [][]string) {
 		dest[idx] = &rawResult[idx]
 	}
 	for r.rows.Next() {
-		err := r.rows.Scan(dest...)
+		err := r.scan(dest...)
 		if err != nil {
 			return map[string]int{}, [][]string{}
 		}
@@ -1386,8 +1445,8 @@ func (r *SQLRows) TripleByte() (map[string]int, [][][]byte) {
 	if r.rows == nil {
 		return map[string]int{}, datas
 	}
-	defer r.rows.Close()
-	cols, err := r.rows.Columns()
+	defer r.finishRead(r.debug.begin())
+	cols, err := r.columns()
 	if err != nil {
 		return map[string]int{}, datas
 	}
@@ -1397,7 +1456,7 @@ func (r *SQLRows) TripleByte() (map[string]int, [][][]byte) {
 		dest[idx] = &rawResult[idx]
 	}
 	for r.rows.Next() {
-		err := r.rows.Scan(dest...)
+		err := r.scan(dest...)
 		if err != nil {
 			return map[string]int{}, [][][]byte{}
 		}
@@ -1436,6 +1495,7 @@ func (r *SQLRows) String() string {
 
 // Find 将结果查找后放到结构体中
 func (r *SQLRows) Find(v any) error {
+	defer r.debug.begin().finish(nil)
 	m := r.RowsMapInterface()
 	rv := reflect.ValueOf(v).Elem()
 	//如果查询是数组的话
@@ -1488,6 +1548,8 @@ func (r *SQLRows) Find(v any) error {
 						val, err := strconv.Atoi(str)
 						if err == nil {
 							r.setValue(rv, val)
+						} else {
+							r.debug.note(err)
 						}
 					}
 				}
@@ -1524,9 +1586,9 @@ func (r *SQLRows) Scan(v any) error {
 	if r.rows == nil {
 		return nil
 	}
-	defer r.rows.Close()
+	defer r.finishRead(r.debug.begin())
 	if r.rows.Next() {
-		err := r.rows.Scan(v)
+		err := r.scan(v)
 		return err
 	}
 	return r.rows.Err()

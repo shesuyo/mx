@@ -67,9 +67,28 @@ rows := db.Query(
 ).RowsMap()
 ```
 
+### 调试单条 SQL
+
+临时排查时可以直接调用 `db.Debug()` 或 `table.Debug()`。两者都返回开启调试的副本，保留已有上下文和输出位置。表副本还会保留已有的查询条件。原对象不受影响。
+
+```go
+user, err := db.Debug().QueryV2("SELECT name FROM user WHERE id = ?", 7).RowMap()
+orders, err := db.Table("orders").Where("uid = ?", 7).Debug().RowsMapE()
+```
+
+每条 SQL 默认向标准输出写入一条调试记录。第一行汇总操作、耗时、行数和最近一处 mx 包外的调用位置，下一行是 SQL 预览。
+
+```text
+[MX][QUERY][2.36ms][read 0.03ms][1 row][/app/order.go:128]
+SELECT name FROM user WHERE id = 7
+[MX][EXEC][1.25ms][2 affected][/app/order.go:135]
+UPDATE orders SET status = 2 WHERE uid = 7
+```
+
+
 ### 按 HTTP 请求调试 SQL
 
-在需要排查的请求上调用一次 `mx.WithDebug(r.Context())`，将返回的上下文传给 mx，该请求执行的 SQL 会带参数值打印到标准输出，无需手动关闭。只想看同一路由中的某一次调用时，只给那次请求加标记。多个请求各自开启调试时都会写入标准输出。
+要跟踪一次请求中的多条 SQL，调用一次 `mx.WithDebug(r.Context())`，将返回的上下文传给 mx。输出格式与 `Debug()` 相同。
 
 ```go
 func loadUserOrders(r *http.Request, db *mx.DataBase, uid int) (mx.RowMap, mx.RowsMap, error) {
@@ -94,10 +113,51 @@ func loadUserOrders(r *http.Request, db *mx.DataBase, uid int) (mx.RowMap, mx.Ro
 
 - `db.WithContext(ctx)` 和 `table.WithContext(ctx)` 返回仅供当前请求使用的副本，保留连接池、字段缓存和已有查询条件。可在副本上继续使用 `RowsMap`、`Create`、`Update` 等方法。不要把请求副本赋回包级变量。
 - 显式传给 `QueryContext`、`ExecContext`、`StructContext` 等方法的上下文优先。跨函数时继续传递该上下文或副本。中间件可以将 `r.WithContext(mx.WithDebug(r.Context()))` 交给下游。未绑定的旧方法和绕过 mx 的 `db.DB()` 调用不会自动参与请求调试。
-- 原先的 `db.Debug(true)`、`table.Debug()`、`DebugSwitch` 和 `DebugClose` 已移除。迁移时在请求入口标记上下文，并将它传到每个需要调试的数据库调用。
+- 从旧版本迁移时，将 `db.Debug(true)` 改为使用 `db.Debug()` 返回的副本。`DebugSwitch` 和 `DebugClose` 已移除。原来只读取纯 SQL 的日志处理代码需要适配新的记录格式。旧的 `WithDebugDetails` 已弃用，可直接替换为 `WithDebug`。
 - SQL 执行失败时，标准日志会记录错误、最近一处 mx 包外的调用位置和 SQL 预览。开启 `WithDebug` 后会列出当前协程的包外调用链。请求主动取消（`context.Canceled`）时省略调用位置，超时仍保留。
-- `Config.Log` 独立于调试开关，仍可通过 `LogSqlData.Callers` 获取调用链。
-- `LogSqlData.Duration` 记录 `database/sql` 的 `QueryContext` 或 `ExecContext` 调用耗时，包含可能的连接池等待。查询计时到返回结果集或错误为止，不含后续读行、扫描转换，也不含 mx 的 SQL 预览、调试输出、堆栈采集和日志回调。事务内的 SQL 使用相同口径。
+
+### 单独收集一个请求的调试输出
+
+```go
+var buf bytes.Buffer
+ctx := mx.WithDebugWriter(r.Context(), &buf)
+reqDB := db.WithContext(ctx)
+reqDB.Log("查询用户")
+user, err := reqDB.Table("user").WhereID(7).RowMapE()
+trace := buf.String()
+```
+
+- `WithDebugWriter` 自身会开启调试，传入 `nil` 恢复标准输出。派生上下文继承设置，重新绑定只影响新的上下文。
+- 同一次绑定会串行写入每条调试记录。多个协程共用该上下文时，可以写入同一个 `bytes.Buffer`，等所有写入完成后再读取。多个独立绑定共用同一 Writer 时，调用方负责并发安全。mx 不关闭 Writer，写入失败不会改变 SQL 的返回值。
+- `Log`、`LogSQL` 和 `Explain(true)` 的附加调试信息也写入该 Writer。标准错误日志和自定义 Logger 仍独立输出。SQL 预览和错误文本可能包含敏感信息。
+
+### 按需采集 Logger 信息
+
+`Config.Log` 独立于请求调试。默认在数据库调用返回时调用 `LogSql`，执行失败时先调用 `ErrSql`。后续读行和转换错误不会再次触发回调。已有 Logger 无需修改。可以通过 `Config.LogOptions` 减少采集工作。
+
+```go
+db, err := mx.NewDataBase(dsn, mx.Config{
+    Log: logger,
+    LogOptions: mx.LogOptions{
+        SlowThreshold: 200 * time.Millisecond,
+        SkipPreview:   true,
+        SkipArgs:      true,
+        SkipCallers:   true,
+    },
+})
+```
+
+这个配置只记录执行失败或耗时达到 200 毫秒的 SQL。回调仍能读取 `Query`、`Way`、`Duration` 和 `Err`。
+
+| 配置 | 行为 |
+| --- | --- |
+| `SlowThreshold` | 大于零时过滤低于阈值的成功调用，保留所有错误 |
+| `ErrorsOnly` | 只记录失败调用，优先于 `SlowThreshold` |
+| `SkipPreview` | 跳过 Logger 的 SQL 展开，`Sql` 为空字符串，原始模板在 `Query` |
+| `SkipArgs` | 跳过参数切片的浅拷贝，`Args` 为 `nil` |
+| `SkipCallers` | 跳过 Logger 的调用链采集，`Callers` 为 `nil` |
+
+过滤发生在为 Logger 展开 SQL、复制参数和采集调用链之前。请求调试或标准错误日志需要这些信息时仍会单独使用，同一次执行共用 SQL 预览和调用位置。
 
 ## 查询构造器
 

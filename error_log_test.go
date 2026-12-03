@@ -67,3 +67,22 @@ func TestSQLErrorCallers(t *testing.T) {
 		t.Fatalf("超时应保留调用位置，得到 %q", output.String())
 	}
 }
+
+func TestDebugLocation(t *testing.T) {
+	db, err := mx.NewDataBase("dm://ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.DB().Close()
+
+	var output bytes.Buffer
+	ctx := mx.WithDebugWriter(t.Context(), &output)
+	location, err := queryFailure(ctx, db, 0)
+	if err == nil {
+		t.Fatal("模拟驱动应返回错误")
+	}
+	got := output.String()
+	if !strings.HasPrefix(got, "[MX][QUERY][") || !strings.HasSuffix(got, "]["+location+"] [ERROR] "+err.Error()+"\nSELECT 1\n") {
+		t.Fatalf("调试输出应包含调用行和错误，得到 %q", got)
+	}
+}

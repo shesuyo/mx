@@ -975,7 +975,7 @@ func (errs structParseErrors) Error() string {
 	return fmt.Sprintf("%s and %d more errors", errs[0].Error(), len(errs)-1)
 }
 
-func (t *Table) structStream(ms *ModelStruct, query string, args ...any) error {
+func (t *Table) structStream(ms *ModelStruct, query string, args ...any) (err error) {
 	switch ms.rt.Kind() {
 	case reflect.Struct, reflect.Slice:
 	default:
@@ -989,9 +989,10 @@ func (t *Table) structStream(ms *ModelStruct, query string, args ...any) error {
 	if sr.rows == nil {
 		return nil
 	}
-	defer sr.rows.Close()
+	defer func(q *queryDebug) { q.finish(err) }(sr.debug.begin())
+	defer sr.closeRows()
 
-	cols, err := sr.rows.Columns()
+	cols, err := sr.columns()
 	if err != nil {
 		return err
 	}
@@ -1014,13 +1015,13 @@ func (t *Table) structStream(ms *ModelStruct, query string, args ...any) error {
 	switch ms.rt.Kind() {
 	case reflect.Struct:
 		if sr.rows.Next() {
-			if err := sr.rows.Scan(dest...); err != nil {
+			if err := sr.scan(dest...); err != nil {
 				return err
 			}
 			if err := setStructWithPlan(ms.rv, plan, rawResult); err != nil {
 				if parseErrs, ok := err.(structParseErrors); ok {
 					for _, parseErr := range parseErrs {
-						logStructParseError("Struct", elemType, parseErr)
+						sr.logStructParseError("Struct", elemType, parseErr)
 					}
 				} else {
 					return err
@@ -1035,13 +1036,13 @@ func (t *Table) structStream(ms *ModelStruct, query string, args ...any) error {
 	case reflect.Slice:
 		for sr.rows.Next() {
 			elem := reflect.New(elemType)
-			if err := sr.rows.Scan(dest...); err != nil {
+			if err := sr.scan(dest...); err != nil {
 				return err
 			}
 			if err := setStructWithPlan(elem.Elem(), plan, rawResult); err != nil {
 				if parseErrs, ok := err.(structParseErrors); ok {
 					for _, parseErr := range parseErrs {
-						logStructParseError("Struct", elemType, parseErr)
+						sr.logStructParseError("Struct", elemType, parseErr)
 					}
 				} else {
 					return err
@@ -1119,7 +1120,13 @@ func setStructWithPlan(v reflect.Value, plan []structFieldPlan, data [][]byte) e
 	return nil
 }
 
-func logStructParseError(method string, rt reflect.Type, err *structParseError) {
+func (r *SQLRows) logStructParseError(method string, rt reflect.Type, err *structParseError) {
+	if r.debug != nil {
+		if r.debug.err == nil {
+			r.debug.note(fmt.Errorf("%s.%s (%s) 转换失败: %w", rt, err.fieldName, err.columnName, err.err))
+		}
+		return
+	}
 	mxlog(fmt.Sprintf("%s 解析结构体失败: struct=%s field=%s err=%v",
 		method,
 		rt.String(),
@@ -1131,7 +1138,7 @@ func logStructParseError(method string, rt reflect.Type, err *structParseError) 
 // Deprecated: 请将逻辑替换成Struct
 // 自动加载表可能会造成一些性能影响，请使用Struct代替，手动控制子表查询
 // ToStruct auto query
-func (t *Table) ToStruct(v any) error {
+func (t *Table) ToStruct(v any) (err error) {
 	if t.noNeedQuery {
 		return nil
 	}
@@ -1141,6 +1148,7 @@ func (t *Table) ToStruct(v any) error {
 	if rows.err != nil {
 		return rows.err
 	}
+	defer func(q *queryDebug) { q.finish(err) }(rows.debug.begin())
 	cols, data := rows.TripleByte()
 	ms, err := NewModelStruct(v)
 	if err != nil {
@@ -1153,7 +1161,7 @@ func (t *Table) ToStruct(v any) error {
 			if err := ms.SetStruct(t, cols, data[0], true); err != nil {
 				if parseErrs, ok := err.(structParseErrors); ok {
 					for _, parseErr := range parseErrs {
-						logStructParseError("ToStruct", ms.rt, parseErr)
+						rows.logStructParseError("ToStruct", ms.rt, parseErr)
 					}
 				} else {
 					fmt.Println("ToStruct 报错啦", err)
@@ -1173,7 +1181,7 @@ func (t *Table) ToStruct(v any) error {
 			if err := elemMS.SetStruct(t, cols, item, true); err != nil {
 				if parseErrs, ok := err.(structParseErrors); ok {
 					for _, parseErr := range parseErrs {
-						logStructParseError("ToStruct", elemType, parseErr)
+						rows.logStructParseError("ToStruct", elemType, parseErr)
 					}
 				} else {
 					fmt.Println("ToStruct 报错啦", err)

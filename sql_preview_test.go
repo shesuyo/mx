@@ -129,7 +129,8 @@ func TestSQLPreviewReuseAcrossOutputs(t *testing.T) {
 					t.Errorf("执行错误 %v", err)
 				}
 			})
-			if valuer.calls != 1 || stdout != wantPreview+"\n" || !strings.Contains(errorLog.String(), "\n"+wantPreview+"\n") {
+			checkDebugSQL(t, stdout, wantPreview)
+			if valuer.calls != 1 || !strings.Contains(stdout, "[ERROR] "+wantErr.Error()+"\n") || !strings.Contains(errorLog.String(), "\n"+wantPreview+"\n") {
 				t.Fatalf("Value 调用 %d 次，标准输出 %q，错误日志 %q", valuer.calls, stdout, errorLog.String())
 			}
 			if len(logger.errs) != 1 || len(logger.logs) != 1 {
@@ -167,7 +168,7 @@ func TestSQLPreviewLazyAndExplain(t *testing.T) {
 		db.WithContext(WithDebug(t.Context())).Table("user").Where("id = ?", &value).Explain(true)
 	})
 	want := "SELECT * FROM `user` WHERE id = 7\n"
-	if !strings.HasPrefix(stdout, "EXPLAIN "+want) || !strings.HasSuffix(stdout, want) {
+	if !strings.HasPrefix(stdout, "[MX][QUERY][") || !strings.Contains(stdout, "\nEXPLAIN "+want) || !strings.HasSuffix(stdout, want) {
 		t.Fatalf("EXPLAIN 的预览未复用，输出 %q", stdout)
 	}
 }
@@ -189,7 +190,8 @@ func TestSQLPreviewNativePlaceholders(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if output != tt.query+"\n" || len(logger.logs) != 1 || logger.logs[0].Sql != tt.query || !reflect.DeepEqual(logger.logs[0].Args, []any{"key"}) {
+		checkDebugSQL(t, output, tt.query)
+		if len(logger.logs) != 1 || logger.logs[0].Sql != tt.query || !reflect.DeepEqual(logger.logs[0].Args, []any{"key"}) {
 			t.Errorf("%s 原生 SQL 预览 %q，日志 %v", tt.driver, output, logger.logs)
 		}
 	}

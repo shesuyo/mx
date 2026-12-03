@@ -467,9 +467,8 @@ func (s *Search) Explain(debug bool) Explain {
 	p := s.table.newSQLPreview("EXPLAIN "+query, args)
 	r := s.table.DataBase.query(p).RowMap()
 	if debug {
-		fmt.Println(query)
-		fmt.Println(args)
-		fmt.Println(strings.TrimPrefix(p.String(), "EXPLAIN "))
+		output := debugFrom(s.table.requestContext())
+		output.println(fmt.Sprintf("%s\n%v\n%s", query, args, strings.TrimPrefix(p.String(), "EXPLAIN ")))
 	}
 	e := Explain{
 		ID:           r.Int("id"),

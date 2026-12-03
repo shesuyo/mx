@@ -16,6 +16,7 @@ import (
 // SQLRowsV2 保存查询结果和错误；每个结果只能消费一次，不支持并发读取。
 type SQLRowsV2 struct {
 	rows     *sql.Rows
+	debug    *queryDebug
 	err      error
 	closed   bool
 	closeErr error
@@ -34,6 +35,12 @@ func (r *SQLRowsV2) Err() error {
 
 // Close 释放尚未消费的结果；重复关闭返回第一次关闭的错误。
 func (r *SQLRowsV2) Close() error {
+	err := r.closeRows()
+	r.debug.finish(r.err)
+	return err
+}
+
+func (r *SQLRowsV2) closeRows() error {
 	if !r.closed {
 		r.closed = true
 		if r.rows != nil {
@@ -50,18 +57,20 @@ func (r *SQLRowsV2) Close() error {
 }
 
 func (r *SQLRowsV2) finish(err error) error {
-	closeErr := r.Close()
+	closeErr := r.closeRows()
 	if err == nil {
 		err = r.err
 	} else if closeErr != nil && !errors.Is(err, closeErr) {
 		err = errors.Join(err, closeErr)
 	}
 	r.err = err
+	r.debug.finish(err)
 	return err
 }
 
 // RowMap 返回第一行；无记录时返回空映射，SQL NULL 转为空字符串。
 func (r *SQLRowsV2) RowMap() (row RowMap, err error) {
+	r.debug.begin()
 	defer func() {
 		err = r.finish(err)
 		if err != nil {
@@ -75,7 +84,7 @@ func (r *SQLRowsV2) RowMap() (row RowMap, err error) {
 	if r.rows == nil || !r.rows.Next() {
 		return RowMap{}, nil
 	}
-	if err := scan.scan(r.rows); err != nil {
+	if err := scan.scan(r); err != nil {
 		return nil, err
 	}
 	return scan.rowMap(), nil
@@ -83,6 +92,7 @@ func (r *SQLRowsV2) RowMap() (row RowMap, err error) {
 
 // RowsMap 逐行读取字符串映射；失败时不返回部分结果，无记录时返回空切片。
 func (r *SQLRowsV2) RowsMap() (result RowsMap, err error) {
+	r.debug.begin()
 	defer func() {
 		err = r.finish(err)
 		if err != nil {
@@ -98,7 +108,7 @@ func (r *SQLRowsV2) RowsMap() (result RowsMap, err error) {
 		return result, nil
 	}
 	for r.rows.Next() {
-		if err := scan.scan(r.rows); err != nil {
+		if err := scan.scan(r); err != nil {
 			return nil, err
 		}
 		result = append(result, scan.rowMap())
@@ -109,6 +119,7 @@ func (r *SQLRowsV2) RowsMap() (result RowsMap, err error) {
 // Struct 读取到结构体或结构体切片指针；成功后覆盖目标，失败时不写入部分结果。
 // 单条无记录时保留目标，多条无记录时写入空切片；支持 AfterFinder，不自动查询关联。
 func (r *SQLRowsV2) Struct(v any) (err error) {
+	r.debug.begin()
 	var target, result reflect.Value
 	var found bool
 	defer func() {
@@ -197,7 +208,7 @@ bindIntegers:
 	}
 	hasHook := reflect.PointerTo(elemType).Implements(reflect.TypeFor[AfterFinder]())
 	for r.rows.Next() {
-		if err := scan.scan(r.rows); err != nil {
+		if err := scan.scan(r); err != nil {
 			return err
 		}
 		elem := result
@@ -290,9 +301,12 @@ func (r *SQLRowsV2) scanner() (rowScannerV2, error) {
 	return scan, nil
 }
 
-func (s *rowScannerV2) scan(rows *sql.Rows) error {
-	if err := rows.Scan(s.dest...); err != nil {
+func (s *rowScannerV2) scan(r *SQLRowsV2) error {
+	if err := r.rows.Scan(s.dest...); err != nil {
 		return err
+	}
+	if r.debug != nil {
+		r.debug.rows++
 	}
 	for i, column := range s.native {
 		if !column.active || !column.text {
