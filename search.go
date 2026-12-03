@@ -73,8 +73,6 @@ type Search struct {
 	orderbyConditions []string
 	groupConditions   []string
 	havingConditions  []WhereCon
-	with              string
-	having            string
 	limit             any
 	offset            any
 
