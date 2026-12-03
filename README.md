@@ -97,6 +97,8 @@ func loadUserOrders(r *http.Request, db *mx.DataBase, uid int) (mx.RowMap, mx.Ro
 - 原先的 `db.Debug(true)`、`table.Debug()`、`DebugSwitch` 和 `DebugClose` 已移除。迁移时在请求入口标记上下文，并将它传到每个需要调试的数据库调用。
 - SQL 执行失败时，标准日志会记录错误、最近一处 mx 包外的调用位置和 SQL 预览。开启 `WithDebug` 后会列出当前协程的包外调用链。请求主动取消（`context.Canceled`）时省略调用位置，超时仍保留。
 - `Config.Log` 独立于调试开关，仍可通过 `LogSqlData.Callers` 获取调用链。
+- `LogSqlData.Duration` 记录 `database/sql` 的 `QueryContext` 或 `ExecContext` 调用耗时，包含可能的连接池等待。查询计时到返回结果集或错误为止，不含后续读行、扫描转换，也不含 mx 的 SQL 预览、调试输出、堆栈采集和日志回调。事务内的 SQL 使用相同口径。
+
 ## 查询构造器
 
 基础查询：

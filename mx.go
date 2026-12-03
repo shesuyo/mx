@@ -347,11 +347,25 @@ type sqlExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
+func (db *DataBase) sqlStart() time.Time {
+	if db.log == nil {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+func sqlElapsed(start time.Time) time.Duration {
+	if start.IsZero() {
+		return 0
+	}
+	return time.Since(start)
+}
+
 func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, p *sqlPreview) (*sql.Rows, error) {
-	st := time.Now()
 	p.printDebug(ctx)
+	start := db.sqlStart()
 	rows, err := conn.QueryContext(ctx, p.query, p.args...)
-	db.logSQLResult(ctx, st, p, QueryWay, err)
+	db.logSQLResult(ctx, sqlElapsed(start), p, QueryWay, err)
 	return rows, err
 }
 
@@ -366,15 +380,15 @@ func (db *DataBase) ExecContext(ctx context.Context, query string, args ...any) 
 }
 
 func (db *DataBase) execContext(ctx context.Context, conn sqlExecutor, query string, args ...any) *SQLResult {
-	st := time.Now()
 	p := db.newSQLPreview(query, args)
 	p.printDebug(ctx)
+	start := db.sqlStart()
 	ret, err := conn.ExecContext(ctx, query, args...)
-	db.logSQLResult(ctx, st, p, ExecWay, err)
+	db.logSQLResult(ctx, sqlElapsed(start), p, ExecWay, err)
 	return &SQLResult{result: ret, err: err}
 }
 
-func (db *DataBase) logSQLResult(ctx context.Context, st time.Time, p *sqlPreview, way LogSqlWay, err error) {
+func (db *DataBase) logSQLResult(ctx context.Context, duration time.Duration, p *sqlPreview, way LogSqlWay, err error) {
 	if db.log == nil {
 		if err != nil {
 			logSQLError(ctx, err, p.String(), nil)
@@ -382,7 +396,7 @@ func (db *DataBase) logSQLResult(ctx context.Context, st time.Time, p *sqlPrevie
 		return
 	}
 	data := LogSqlData{
-		Duration: time.Since(st),
+		Duration: duration,
 		Sql:      p.String(),
 		Callers:  getCallers(false),
 		Err:      err,

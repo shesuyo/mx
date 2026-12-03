@@ -32,8 +32,8 @@ type Logger interface {
 }
 
 type LogSqlData struct {
-	Sql      string        `json:"sql"` // 展开参数后的 SQL 预览
-	Duration time.Duration `json:"duration"`
+	Sql      string        `json:"sql"`      // 展开参数后的 SQL 预览
+	Duration time.Duration `json:"duration"` // database/sql 调用耗时，包含等待连接，不含后续读行和 mx 日志处理
 	Callers  LogSqlCallers `json:"callers"`
 	Way      LogSqlWay     `json:"way"` // Query Exec
 	Err      error         `json:"err"`

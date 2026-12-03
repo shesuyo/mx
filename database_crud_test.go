@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -375,6 +376,55 @@ func TestDataBaseQueryExecAndTableMetadataWithStub(t *testing.T) {
 	if err != nil || affected != 2 {
 		t.Fatalf("DataBase.Exec RowsAffected = %d, %v", affected, err)
 	}
+}
+
+type slowDebugContext struct{ context.Context }
+
+func (ctx slowDebugContext) Value(key any) any {
+	if key == (debugContextKey{}) {
+		// 用虚拟时间模拟调试开销，避免测试依赖机器速度。
+		time.Sleep(time.Second)
+	}
+	return ctx.Context.Value(key)
+}
+
+func TestSQLDuration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := slowDebugContext{WithDebug(t.Context())}
+		logger := &extraLogger{}
+		db := newTestDBV2(t, func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+			time.Sleep(3 * time.Millisecond)
+			rows := sampleTestRowsV2()
+			rows.wait = func() { time.Sleep(time.Second) }
+			return rows, nil
+		})
+		db.log = logger
+		if _, err := db.QueryContext(ctx, "SELECT ?", 1).RowsMap(); err != nil {
+			t.Fatal(err)
+		}
+
+		db = resetCRUDStubDB(t)
+		db.log = logger
+		wantErr := errors.New("写入失败")
+		crudMu.Lock()
+		crudExecFunc = func(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+			time.Sleep(5 * time.Millisecond)
+			return nil, wantErr
+		}
+		crudMu.Unlock()
+		if err := db.ExecContext(ctx, "UPDATE user SET name=?", "alice").Err(); !errors.Is(err, wantErr) {
+			t.Fatal(err)
+		}
+		if len(logger.logs) != 2 || len(logger.errs) != 1 {
+			t.Fatalf("日志回调次数不符，得到 %#v", logger)
+		}
+		if got := logger.logs[0].Duration; got != 3*time.Millisecond {
+			t.Errorf("查询耗时 %v，应排除调试和读取结果的耗时", got)
+		}
+		if got, failed := logger.logs[1].Duration, logger.errs[0].Duration; got != 5*time.Millisecond || failed != got {
+			t.Errorf("写入耗时 LogSql=%v，ErrSql=%v，均应为 5ms", got, failed)
+		}
+	})
 }
 
 func TestExecContextPropagationAndLogging(t *testing.T) {
