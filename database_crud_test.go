@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -384,13 +385,11 @@ func TestExecContextPropagationAndLogging(t *testing.T) {
 			db.log = log
 			execute := db.ExecContext
 			if name == "table" {
-				execute = db.Table("user").Debug().ExecContext
-			} else {
-				db.Debug(true)
+				execute = db.Table("user").ExecContext
 			}
 
 			type contextKey struct{}
-			ctx := context.WithValue(context.Background(), contextKey{}, "request")
+			ctx := WithDebug(context.WithValue(t.Context(), contextKey{}, "request"))
 			query := "UPDATE user SET name=? WHERE id=?"
 			wantSQL := "UPDATE user SET name='alice' WHERE id=7"
 			wantArgs := []driver.NamedValue{
@@ -428,6 +427,104 @@ func TestExecContextPropagationAndLogging(t *testing.T) {
 				t.Fatalf("exec logs = %#v, errors = %#v", log.logs, log.errs)
 			}
 		})
+	}
+}
+
+func TestDebugHTTPRequestsAreIsolated(t *testing.T) {
+	db, driver := txTestDatabase(t)
+	db.tableColumns["audit"] = Columns{"id": {Name: "id"}}
+	users, audit := db.Table("user"), db.Table("audit")
+	output := captureStdout(t, func() {
+		var ready, done sync.WaitGroup
+		start := make(chan struct{})
+		for _, tag := range []string{"traced", "quiet"} {
+			ready.Add(1)
+			done.Go(func() {
+				req := httptest.NewRequestWithContext(t.Context(), "GET", "/"+tag, nil)
+				ctx := req.Context()
+				if tag == "traced" {
+					ctx = WithDebug(ctx)
+				}
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				bound := users.WithContext(ctx)
+				ready.Done()
+				<-start
+				if _, err := db.QueryContext(ctx, "SELECT ?", tag).RowMap(); err != nil {
+					t.Error(err)
+				}
+				if _, err := audit.Where("kind = ?", tag).RowsMapContext(ctx); err != nil {
+					t.Error(err)
+				}
+				if _, err := bound.Update(map[string]any{
+					"id":   1,
+					"name": tag,
+				}); err != nil {
+					t.Error(err)
+				}
+				if err := db.WithContext(ctx).Transaction(func(tx *Tx) error {
+					if err := tx.Exec("UPDATE audit SET kind=?", tag).Err(); err != nil {
+						return err
+					}
+					_, err := users.WithTx(tx).Where("name = ?", tag).RowMap()
+					return err
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		ready.Wait()
+		close(start)
+		done.Wait()
+	})
+	if len(driver.calls) != 14 || strings.Count(output, "\n") != 5 || strings.Count(output, "'traced'") != 5 || strings.Contains(output, "quiet") {
+		t.Fatalf("两次请求共执行 %d 次操作，调试输出 %q", len(driver.calls), output)
+	}
+	for _, sql := range []string{"SELECT 'traced'", "FROM `audit`", "UPDATE `user`", "UPDATE audit", "FROM `user`"} {
+		if strings.Count(output, sql) != 1 {
+			t.Errorf("调试输出应恰好包含一次 %q，得到 %q", sql, output)
+		}
+	}
+}
+
+func TestDebugExplicitContextIncludesColumnLookup(t *testing.T) {
+	db, driver := txTestDatabase(t)
+	db.Driver = "mysql"
+	ctx := WithDebug(t.Context())
+	table := db.Table("uncached").Fields("id")
+	bound := table.WithContext(ctx)
+	output := captureStdout(t, func() {
+		if _, err := table.RowMapContext(ctx); err != nil {
+			t.Error(err)
+		}
+		if _, err := bound.WhereID(3).RowsMapE(); err != nil {
+			t.Error(err)
+		}
+		var result struct{ ID int }
+		if err := bound.StructContext(t.Context(), &result); err != nil {
+			t.Error(err)
+		}
+	})
+	query := "SELECT `uncached`.`id` FROM `uncached`"
+	want := GetFullSQL(columnsQuery, "uncached") + "\n" + query + "\n" + query + " WHERE uncached.id = 3\n"
+	if output != want || len(driver.calls) != 4 || driver.calls[0].ctx != ctx || driver.calls[1].ctx != ctx || driver.calls[2].ctx != ctx || driver.calls[3].ctx != t.Context() {
+		t.Fatalf("字段查询及业务查询的上下文或输出不符，SQL %q，调用 %v", output, driver.calls)
+	}
+}
+
+func TestCanceledRequestLeavesSharedColumnCacheIntact(t *testing.T) {
+	db, driver := txTestDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	bound := db.WithContext(ctx)
+	if err := bound.Exec("UPDATE canceled").Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消请求的写入返回 %v", err)
+	}
+	if cols := bound.getColumns("retry"); cols != nil || db.HaveTable("retry") {
+		t.Fatal("取消的请求写入了字段缓存")
+	}
+	if cols := db.getColumns("retry"); !cols.HaveColumn("id") || len(driver.calls) != 1 {
+		t.Fatalf("后续请求未能重新加载字段，列 %v，调用 %v", cols, driver.calls)
 	}
 }
 

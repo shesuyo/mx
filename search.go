@@ -79,7 +79,6 @@ type Search struct {
 	query       string
 	args        []any
 	raw         bool
-	debug       bool
 	noNeedQuery bool
 }
 
@@ -267,6 +266,12 @@ func (s *Search) Parse() (string, []any) {
 	return query, args
 }
 
+// parseContext 在查询副本上生成 SQL，读取未缓存的字段时也使用本次请求的上下文。
+func (s *Search) parseContext(ctx context.Context) (string, []any) {
+	work := s.snapshot()
+	return work.parse(func(name string) Columns { return s.table.getColumnsContext(ctx, name) })
+}
+
 func (s *Search) parse(columns func(string) Columns) (string, []any) {
 	if s.noNeedQuery {
 		return "", []any{}
@@ -438,7 +443,7 @@ func (s *Search) RowMap() RowMap {
 
 // RowMapE 底层新版v2实现
 func (s *Search) RowMapE() (RowMap, error) {
-	return s.RowMapContext(context.Background())
+	return s.RowMapContext(s.table.requestContext())
 }
 
 // RowMapContext 底层新版v2实现
@@ -449,7 +454,7 @@ func (s *Search) RowMapContext(ctx context.Context) (RowMap, error) {
 	if s.noNeedQuery {
 		return RowMap{}, nil
 	}
-	query, args := s.Clone().Parse()
+	query, args := s.parseContext(ctx)
 	return s.table.QueryContext(ctx, query, args...).RowMap()
 }
 
@@ -493,7 +498,7 @@ func (s *Search) RowsMap() RowsMap {
 
 // RowsMapE 底层新版v2实现
 func (s *Search) RowsMapE() (RowsMap, error) {
-	return s.RowsMapContext(context.Background())
+	return s.RowsMapContext(s.table.requestContext())
 }
 
 // RowsMapContext 底层新版v2实现；失败时不返回部分结果。
@@ -504,7 +509,7 @@ func (s *Search) RowsMapContext(ctx context.Context) (RowsMap, error) {
 	if s.noNeedQuery {
 		return RowsMap{}, nil
 	}
-	query, args := s.Clone().Parse()
+	query, args := s.parseContext(ctx)
 	return s.table.QueryContext(ctx, query, args...).RowsMap()
 }
 

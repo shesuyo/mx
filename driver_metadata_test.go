@@ -383,23 +383,22 @@ func TestTableBatchDebugCountAndEachAddTableString(t *testing.T) {
 		t.Fatalf("Count() = %d, want 5", got)
 	}
 
-	// 表级 Debug 只切换 Search 标记，真实查询仍委托给 DataBase。
-	if table.Debug() != table || !table.Search.debug {
-		t.Fatalf("Debug() did not enable table search debug")
+	ctx := WithDebug(t.Context())
+	bound := table.WithContext(ctx)
+	if bound == table || bound.Name() != table.Name() || !bound.HaveColumn("id") || bound.DB() != table.DB() {
+		t.Fatal("请求表副本应保留表名、字段和连接池")
 	}
-	if got := table.Query("SELECT * FROM user WHERE id=?", 1).RowsMap(); len(got) != 2 {
-		t.Fatalf("debug Query rows = %#v", got)
-	}
-	if _, err := table.Exec("UPDATE user SET name=?", "debug").RowsAffected(); err != nil {
-		t.Fatalf("debug Exec error = %v", err)
-	}
-	db.Debug(true)
-	if got := table.Query("SELECT * FROM user").RowsMap(); len(got) != 2 {
-		t.Fatalf("db debug Query rows = %#v", got)
-	}
-	db.Debug(false)
-	if table.DebugClose() != table || table.Search.debug {
-		t.Fatalf("DebugClose() did not disable table search debug")
+	output := captureStdout(t, func() {
+		if got := bound.Query("SELECT * FROM user WHERE id=?", 1).RowsMap(); len(got) != 2 {
+			t.Errorf("debug Query rows = %#v", got)
+		}
+		if err := bound.Exec("UPDATE user SET name=?", "debug").Err(); err != nil {
+			t.Errorf("debug Exec error = %v", err)
+		}
+		table.Query("SELECT quiet").RowsMap()
+	})
+	if output != "SELECT * FROM user WHERE id=1\nUPDATE user SET name='debug'\n" {
+		t.Fatalf("请求 SQL 输出 %q", output)
 	}
 
 	called := false

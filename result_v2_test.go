@@ -540,7 +540,7 @@ func TestSQLRowsV2AndLegacyEntryPoints(t *testing.T) {
 	}
 	var err error
 	output := captureStdout(t, func() {
-		_, err = table.Debug().QueryV2("SELECT ?", 7).RowMap()
+		_, err = table.QueryContext(WithDebug(t.Context()), "SELECT ?", 7).RowMap()
 	})
 	if err != nil || !strings.Contains(output, "SELECT 7") {
 		t.Fatalf("table debug = %q, %v", output, err)

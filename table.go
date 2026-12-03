@@ -387,7 +387,7 @@ func (t *Table) CreateOrUpdate(m map[string]any, keys ...string) error {
 // Upsert 插入一行，遇到 MySQL 主键或唯一键冲突时，用 row 中的值覆盖指定列。
 // 核心使用语法：ON DUPLICATE KEY UPDATE
 func (t *Table) Upsert(row map[string]any, updateFields ...string) error {
-	return t.UpsertContext(context.Background(), row, updateFields...)
+	return t.UpsertContext(t.requestContext(), row, updateFields...)
 }
 
 // UpsertContext Upsert
@@ -462,14 +462,22 @@ func (t *Table) Clone() *Table {
 	newTable := &Table{
 		DataBase:  t.DataBase,
 		tableName: t.tableName,
+		Columns:   t.Columns,
 	}
 	if t.Search == nil {
 		newTable.Search = &Search{table: newTable, tableName: t.tableName}
 	} else {
 		newTable.Search = t.Search.Clone()
-	newTable.table = newTable
+		newTable.table = newTable
 	}
 	return newTable
+}
+
+// WithContext 返回使用 ctx 的表副本，原表及其查询条件保持不变。
+func (t *Table) WithContext(ctx context.Context) *Table {
+	bound := t.Clone()
+	bound.DataBase = t.DataBase.WithContext(ctx)
+	return bound
 }
 
 // Where field = arg
@@ -929,7 +937,7 @@ func (t *Table) StructContext(ctx context.Context, v any) error {
 	if t.noNeedQuery {
 		return (&SQLRowsV2{}).Struct(v)
 	}
-	query, args := t.Search.Clone().Parse()
+	query, args := t.Search.parseContext(ctx)
 	return t.QueryContext(ctx, query, args...).Struct(v)
 }
 
@@ -1287,51 +1295,6 @@ func (ms *ModelStruct) SetStruct(t *Table, cols map[string]int, data [][]byte, g
 		return errs
 	}
 	return nil
-}
-
-func (t *Table) Debug() *Table {
-	return t.DebugSwitch(true)
-}
-
-func (t *Table) DebugClose() *Table {
-	return t.DebugSwitch(false)
-}
-
-func (t *Table) DebugSwitch(isDebug bool) *Table {
-	t.Search.debug = isDebug
-	return t
-}
-
-func (t *Table) Query(sql string, args ...any) *SQLRows {
-	if t.Search.debug && !t.DataBase.debug {
-		mxlog(getFullSQL(sql, args...))
-	}
-	return t.DataBase.Query(sql, args...)
-}
-
-// QueryV2 底层新版v2实现
-func (t *Table) QueryV2(query string, args ...any) *SQLRowsV2 {
-	return t.QueryContext(context.Background(), query, args...)
-}
-
-// QueryContext 底层新版v2实现
-func (t *Table) QueryContext(ctx context.Context, query string, args ...any) *SQLRowsV2 {
-	if t.Search.debug && !t.DataBase.debug {
-		mxlog(getFullSQL(query, args...))
-	}
-	return t.DataBase.QueryContext(ctx, query, args...)
-}
-
-func (t *Table) Exec(query string, args ...any) *SQLResult {
-	return t.ExecContext(context.Background(), query, args...)
-}
-
-// ExecContext 底层新版v2实现
-func (t *Table) ExecContext(ctx context.Context, query string, args ...any) *SQLResult {
-	if t.Search.debug && !t.DataBase.debug {
-		mxlog(getFullSQL(query, args...))
-	}
-	return t.DataBase.ExecContext(ctx, query, args...)
 }
 
 type QueryFunc func(*Table)

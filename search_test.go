@@ -134,7 +134,7 @@ func TestSearchMustInShortCircuitsEmptyArgs(t *testing.T) {
 			table := newUnitTable("user", "id")
 
 			got := table.MustIn("id", tt.args...)
-	if !got.noNeedQuery {
+			if !got.noNeedQuery {
 				t.Fatal("MustIn should mark empty inputs as noNeedQuery")
 			}
 			if rows := got.RowsMap(); len(rows) != 0 {
@@ -504,12 +504,16 @@ func TestTableSimpleHelpersAndDatabaseMetadata(t *testing.T) {
 	if got := db.Table("user"); got.Name() != "user" || !got.HaveColumn("id") || got.table != got {
 		t.Fatalf("Table(user) = %#v", got)
 	}
-	if got := db.Debug(true); got != db || !db.debug {
-		t.Fatalf("Debug(true) did not update db")
+	output := captureStdout(t, func() {
+		bound := db.WithContext(WithDebug(t.Context()))
+		bound.Log("covered")
+		bound.LogSQL("SELECT ?", 1)
+		db.Log("quiet")
+		db.LogSQL("SELECT ?", 2)
+	})
+	if output != "covered\nSELECT 1\n" {
+		t.Fatalf("请求调试消息 %q", output)
 	}
-	db.Log("covered")
-	db.LogSQL("SELECT ?", 1)
-	db.Debug(false)
 
 	idxs := Indexs{{NonUnique: 1}, {NonUnique: 0}}
 	if idxs.IsUnique() {

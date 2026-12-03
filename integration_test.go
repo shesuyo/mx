@@ -203,8 +203,7 @@ func TestTableToStruct(t *testing.T) {
 func TestToStructSliceNested(t *testing.T) {
 	requireIntegrationUserTable(t)
 	us := []User{}
-	UserTable.DataBase.debug = true
-	UserTable.Where("id IN(1,2)").ToStruct(&us)
+	UserTable.WithContext(WithDebug(t.Context())).Where("id IN(1,2)").ToStruct(&us)
 	t.Log("user len:", len(us))
 
 	for _, u := range us {

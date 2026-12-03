@@ -57,17 +57,7 @@ func main() {
 
 MySQL 驱动支持 `tinyInt1IsBool` 时，`NewDataBase` 默认补充 `tinyInt1IsBool=false`，保持 `TINYINT(1)` 的数值行为；旧驱动不自动添加该参数。DSN 中显式设置的值优先。
 
-开启调试 SQL：
-
-```go
-db.Debug(true)
-
-rows := db.Table("user").
-	Where("age > ?", 18).
-	RowsMap()
-```
-
-也可以直接写 SQL：
+直接查询也可以使用原生 SQL。
 
 ```go
 rows := db.Query(
@@ -76,6 +66,36 @@ rows := db.Query(
 	10,
 ).RowsMap()
 ```
+
+### 按 HTTP 请求调试 SQL
+
+在需要排查的请求上调用一次 `mx.WithDebug(r.Context())`，将返回的上下文传给 mx，该请求执行的 SQL 会带参数值打印到标准输出，无需手动关闭。只想看同一路由中的某一次调用时，只给那次请求加标记。多个请求各自开启调试时都会写入标准输出。
+
+```go
+func loadUserOrders(r *http.Request, db *mx.DataBase, uid int) (mx.RowMap, mx.RowsMap, error) {
+	reqDB := db.WithContext(mx.WithDebug(r.Context()))
+	user, err := reqDB.Table("user").WhereID(uid).RowMapE()
+	if err != nil {
+		return nil, nil, err
+	}
+	orders, err := reqDB.Table("orders").Where("uid = ?", uid).RowsMapE()
+	return user, orders, err
+}
+```
+
+已取得 `ctx := mx.WithDebug(r.Context())` 时，可按调用方式传递。
+
+| 调用场景 | 用法 |
+| --- | --- |
+| 原生 SQL | `db.QueryContext(ctx, query, args...).RowMap()` 或 `db.ExecContext(ctx, query, args...).Err()` |
+| 已有的表变量 | `orders.Where("uid = ?", uid).RowsMapContext(ctx)` |
+| 无 ctx 参数的 CRUD | `users.WithContext(ctx).Update(row)` |
+| 事务 | `db.TransactionContext(ctx, fn)`，回调中的 `tx.Query`、`tx.Exec` 和 `table.WithTx(tx)` 继承同一个上下文 |
+
+- `db.WithContext(ctx)` 和 `table.WithContext(ctx)` 返回仅供当前请求使用的副本，保留连接池、字段缓存和已有查询条件。可在副本上继续使用 `RowsMap`、`Create`、`Update` 等方法。不要把请求副本赋回包级变量。
+- 显式传给 `QueryContext`、`ExecContext`、`StructContext` 等方法的上下文优先。跨函数时继续传递该上下文或副本。中间件可以将 `r.WithContext(mx.WithDebug(r.Context()))` 交给下游。未绑定的旧方法和绕过 mx 的 `db.DB()` 调用不会自动参与请求调试。
+- 原先的 `db.Debug(true)`、`table.Debug()`、`DebugSwitch` 和 `DebugClose` 已移除。迁移时在请求入口标记上下文，并将它传到每个需要调试的数据库调用。
+- `Config.Log` 和数据库执行错误的日志仍独立工作。调试 SQL 含参数值，请留意日志中的敏感信息。
 
 ## 查询构造器
 
@@ -358,7 +378,7 @@ func (u *User) AfterFind() error    { return nil }
 
 ## SQL 执行
 
-`DataBase.ExecContext(ctx, query, args...)` 和 `Table.ExecContext(ctx, query, args...)` 将调用方上下文传到底层执行，返回 `*SQLResult`。传入非 nil 的 `context.Context`，由调用方控制取消和超时；旧 `Exec` 使用 `context.Background()`，保留现有日志和 Debug 行为。
+`DataBase.ExecContext(ctx, query, args...)` 和 `Table.ExecContext(ctx, query, args...)` 将调用方上下文传到底层执行，返回 `*SQLResult`。传入非 nil 的 `context.Context`，由调用方控制取消和超时。旧 `Exec` 使用副本绑定的上下文，未绑定时使用 `context.Background()`。
 
 ```go
 // 只检查 SQL 是否执行成功。

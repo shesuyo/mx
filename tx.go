@@ -22,7 +22,7 @@ type Tx struct {
 
 // Transaction 用数据库默认的隔离级别开启事务，再调用 fn。
 func (db *DataBase) Transaction(fn func(*Tx) error) error {
-	return db.TransactionContext(context.Background(), fn)
+	return db.TransactionContext(db.requestContext(), fn)
 }
 
 // TransactionContext 在事务中调用 fn。fn 返回 nil 时提交，返回错误或发生 panic 时回滚。
@@ -98,22 +98,6 @@ func (t *TxTable) check() error {
 	return nil
 }
 
-func (t *TxTable) logSQL(query string, args []any) {
-	if t.table.Search.debug && !t.tx.db.debug {
-		mxlog(getFullSQL(query, args...))
-	}
-}
-
-func (t *TxTable) query(query string, args []any) *SQLRowsV2 {
-	t.logSQL(query, args)
-	return t.tx.Query(query, args...)
-}
-
-func (t *TxTable) exec(query string, args []any) *SQLResult {
-	t.logSQL(query, args)
-	return t.tx.Exec(query, args...)
-}
-
 func (t *TxTable) rows() *SQLRowsV2 {
 	if err := t.check(); err != nil {
 		return &SQLRowsV2{err: err}
@@ -128,7 +112,7 @@ func (t *TxTable) rows() *SQLRowsV2 {
 	query, args := search.parse(func(name string) Columns {
 		if cols == nil && err == nil {
 			var ok bool
-		if cols, ok = t.table.cachedColumns(name); !ok && (t.table.Driver == "" || t.table.Driver == "mysql") {
+			if cols, ok = t.table.cachedColumns(name); !ok && (t.table.Driver == "" || t.table.Driver == "mysql") {
 				var rows RowsMap
 				rows, err = t.tx.Query(columnsQuery, name).RowsMap()
 				if err == nil {
@@ -141,7 +125,7 @@ func (t *TxTable) rows() *SQLRowsV2 {
 	if err != nil {
 		return &SQLRowsV2{err: err}
 	}
-	return t.query(query, args)
+	return t.tx.Query(query, args...)
 }
 
 // RowMap 返回第一行，查不到记录时返回空的 RowMap。
@@ -167,7 +151,7 @@ func (t *TxTable) Create(row map[string]any, checks ...string) (int, error) {
 		}
 		query := fmt.Sprintf("SELECT COUNT(*) AS total FROM `%s` WHERE %s", t.table.Name(), strings.Join(conditions, "AND "))
 		var check struct{ Total int }
-		if err := t.query(query, args).Struct(&check); err != nil {
+		if err := t.tx.Query(query, args...).Struct(&check); err != nil {
 			return 0, err
 		}
 		if check.Total > 0 {
@@ -176,7 +160,7 @@ func (t *TxTable) Create(row map[string]any, checks ...string) (int, error) {
 	}
 	fields, args := ksvs(row)
 	query := fmt.Sprintf("INSERT INTO `%s` (%s) VALUES (%s)", t.table.Name(), strings.Join(fields, ","), argslice(len(fields)))
-	id, err := t.exec(query, args).LastInsertId()
+	id, err := t.tx.Exec(query, args...).LastInsertId()
 	if err != nil {
 		return 0, err
 	}
@@ -206,7 +190,7 @@ func (t *TxTable) Creates(rows []map[string]any) (int, error) {
 		}
 	}
 	query := fmt.Sprintf("INSERT INTO `%s` (%s) VALUES %s ", t.table.Name(), strings.Join(columns, ","), strings.Join(groups, ","))
-	n, err := t.exec(query, args).RowsAffected()
+	n, err := t.tx.Exec(query, args...).RowsAffected()
 	return int(n), err
 }
 
@@ -237,7 +221,7 @@ func (t *TxTable) Update(row map[string]any, keys ...string) (int, error) {
 	fields, args := ksvs(values, " = ? ")
 	args = append(args, keyArgs...)
 	query := fmt.Sprintf("UPDATE `%s` SET %s WHERE %s LIMIT 1", t.table.Name(), strings.Join(fields, ","), strings.Join(conditions, "AND"))
-	n, err := t.exec(query, args).RowsAffected()
+	n, err := t.tx.Exec(query, args...).RowsAffected()
 	if err != nil {
 		return 0, err
 	}
@@ -254,7 +238,7 @@ func (t *TxTable) Delete(conditions map[string]any) (int, error) {
 	}
 	fields, args := ksvs(conditions, " = ? ")
 	query := fmt.Sprintf("DELETE FROM `%s` WHERE %s", t.table.Name(), strings.Join(fields, "AND"))
-	n, err := t.exec(query, args).RowsAffected()
+	n, err := t.tx.Exec(query, args...).RowsAffected()
 	return int(n), err
 }
 
@@ -299,7 +283,7 @@ func (t *TxTable) Upsert(row map[string]any, updateFields ...string) error {
 	}
 	query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON DUPLICATE KEY UPDATE %s",
 		quoteMySQLIdentifier(t.table.Name()), strings.Join(columns, ","), placeholder(len(columns)), strings.Join(assignments, ", "))
-	return t.exec(query, args).Err()
+	return t.tx.Exec(query, args...).Err()
 }
 
 func (t *TxTable) withTable(table *Table) *TxTable {

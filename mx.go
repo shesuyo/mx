@@ -37,14 +37,13 @@ var (
 
 // DataBase 数据库链接
 type DataBase struct {
-	debug bool
-
 	Driver         string
 	Schema         string //数据库名
 	tableColumns   map[string]Columns
 	dataSourceName string
 	db             *sql.DB
 	log            Logger
+	ctx            context.Context // 仅在 WithContext 返回的副本上保存请求上下文
 
 	mm *sync.RWMutex // 读写表的字段缓存或 Parse 保存的 JOIN 条件时加锁
 }
@@ -72,7 +71,6 @@ func NewDataBase(dataSourceName string, confs ...Config) (*DataBase, error) {
 		}
 		mx := &DataBase{
 			Driver:         "postgres",
-			debug:          false,
 			tableColumns:   make(map[string]Columns),
 			dataSourceName: dataSourceName,
 			db:             db,
@@ -90,7 +88,6 @@ func NewDataBase(dataSourceName string, confs ...Config) (*DataBase, error) {
 		}
 		mx := &DataBase{
 			Driver:         "dm",
-			debug:          false,
 			tableColumns:   make(map[string]Columns),
 			dataSourceName: dataSourceName,
 			db:             db,
@@ -108,7 +105,6 @@ func NewDataBase(dataSourceName string, confs ...Config) (*DataBase, error) {
 		}
 		mx := &DataBase{
 			Driver:         "db2",
-			debug:          false,
 			tableColumns:   make(map[string]Columns),
 			dataSourceName: dataSourceName,
 			db:             db,
@@ -126,7 +122,6 @@ func NewDataBase(dataSourceName string, confs ...Config) (*DataBase, error) {
 		}
 		mx := &DataBase{
 			Driver:         "sqlserver",
-			debug:          false,
 			tableColumns:   make(map[string]Columns),
 			dataSourceName: dataSourceName,
 			db:             db,
@@ -145,7 +140,6 @@ func NewDataBase(dataSourceName string, confs ...Config) (*DataBase, error) {
 	}
 	mx := &DataBase{
 		Driver:         "", //默认空就是mysql
-		debug:          false,
 		tableColumns:   make(map[string]Columns),
 		dataSourceName: dataSourceName,
 		db:             db,
@@ -215,10 +209,18 @@ func (db *DataBase) haveTablename(tableName string) bool {
 
 // getColumns 返回表的字段信息。缓存里没有时，从数据库读取并放入缓存。
 func (db *DataBase) getColumns(tableName string) Columns {
+	return db.getColumnsContext(db.requestContext(), tableName)
+}
+
+func (db *DataBase) getColumnsContext(ctx context.Context, tableName string) Columns {
 	if names, ok := db.cachedColumns(tableName); ok {
 		return names
 	}
-	cols := columnsFromRows(db.Query(columnsQuery, tableName).RowsMap())
+	rows, err := db.QueryContext(ctx, columnsQuery, tableName).RowsMap()
+	if err != nil {
+		return nil // 请求取消或查询失败时，让下一次查询仍能加载字段
+	}
+	cols := columnsFromRows(rows)
 	db.mm.Lock()
 	defer db.mm.Unlock()
 	if names, ok := db.tableColumns[tableName]; ok {
@@ -273,26 +275,41 @@ func (db *DataBase) Table(tableName string) *Table {
 	return table
 }
 
-/*
-	CRUD debug
-*/
+type debugContextKey struct{}
 
-// Debug 是否开启debug功能 true为开启
-func (db *DataBase) Debug(isDebug bool) *DataBase {
-	db.debug = isDebug
-	return db
+// WithDebug 返回开启 SQL 调试的请求上下文，派生的上下文也会继承此设置。
+func WithDebug(ctx context.Context) context.Context {
+	return context.WithValue(ctx, debugContextKey{}, true)
 }
 
-// Log 打印日志
+// WithContext 返回使用 ctx 的数据库副本，共享原连接池和字段缓存。
+func (db *DataBase) WithContext(ctx context.Context) *DataBase {
+	bound := *db
+	bound.ctx = ctx
+	return &bound
+}
+
+func (db *DataBase) requestContext() context.Context {
+	if db.ctx != nil {
+		return db.ctx
+	}
+	return context.Background()
+}
+
+// Log 在当前请求开启 SQL 调试时打印消息。
 func (db *DataBase) Log(args ...any) {
-	if db.debug {
+	if db.requestContext().Value(debugContextKey{}) == true {
 		mxlog(args...)
 	}
 }
 
-// LogSQL 会将sql语句中的?替换成相应的参数，让DEBUG的时候可以直接复制SQL语句去使用。
+// LogSQL 在当前请求开启 SQL 调试时打印带参数值的 SQL。
 func (db *DataBase) LogSQL(sql string, args ...any) {
-	if db.debug {
+	logDebugSQL(db.requestContext(), sql, args...)
+}
+
+func logDebugSQL(ctx context.Context, sql string, args ...any) {
+	if ctx.Value(debugContextKey{}) == true {
 		mxlog(getFullSQL(sql, args...))
 	}
 }
@@ -326,13 +343,13 @@ func (db *DataBase) stack(err error, sql string, args ...any) {
 
 // Query 通过连接池执行 SQL 查询，可以用 RowMap 或 RowsMap 读取结果。
 func (db *DataBase) Query(query string, args ...any) *SQLRows {
-	rows, err := db.queryContext(context.Background(), db.db, query, args...)
+	rows, err := db.queryContext(db.requestContext(), db.db, query, args...)
 	return &SQLRows{rows: rows, err: err, driver: db.Driver}
 }
 
 // QueryV2 执行查询，返回默认携带错误的新版结果读取器。
 func (db *DataBase) QueryV2(query string, args ...any) *SQLRowsV2 {
-	return db.QueryContext(context.Background(), query, args...)
+	return db.QueryContext(db.requestContext(), query, args...)
 }
 
 // QueryContext QueryV2 with ctx
@@ -348,7 +365,7 @@ type sqlExecutor interface {
 
 func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, query string, args ...any) (*sql.Rows, error) {
 	st := time.Now()
-	db.LogSQL(query, args...)
+	logDebugSQL(ctx, query, args...)
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		db.stack(err, query, args...)
@@ -371,7 +388,7 @@ func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, query st
 
 // Exec 用于底层执行，一般是INSERT INTO、DELETE、UPDATE。
 func (db *DataBase) Exec(query string, args ...any) *SQLResult {
-	return db.ExecContext(context.Background(), query, args...)
+	return db.ExecContext(db.requestContext(), query, args...)
 }
 
 // ExecContext exec witdh ctx
@@ -381,7 +398,7 @@ func (db *DataBase) ExecContext(ctx context.Context, query string, args ...any) 
 
 func (db *DataBase) execContext(ctx context.Context, conn sqlExecutor, query string, args ...any) *SQLResult {
 	st := time.Now()
-	db.LogSQL(query, args...)
+	logDebugSQL(ctx, query, args...)
 	ret, err := conn.ExecContext(ctx, query, args...)
 	if err != nil {
 		db.stack(err, query, args...)
