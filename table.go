@@ -822,8 +822,8 @@ func setStruct(v reflect.Value, t reflect.Type, cols map[string]int, data [][]by
 	return
 }
 
-func setSlice(v reflect.Value, t reflect.Type, cols map[string]int, data [][][]byte) (err error) {
-	t = v.Type().Elem()
+func setSlice(v reflect.Value, cols map[string]int, data [][][]byte) (err error) {
+	t := v.Type().Elem()
 	for k := range data {
 		rnp := reflect.New(t)
 		rn := rnp.Elem()

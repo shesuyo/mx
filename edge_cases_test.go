@@ -448,7 +448,7 @@ func TestExtraStructMappingAndUnsupportedTargets(t *testing.T) {
 	}
 
 	var many []extraTaggedModel
-	if err := setSlice(reflect.ValueOf(&many).Elem(), reflect.TypeOf(many), cols, [][][]byte{data}); err != nil {
+	if err := setSlice(reflect.ValueOf(&many).Elem(), cols, [][][]byte{data}); err != nil {
 		t.Fatalf("setSlice() error = %v", err)
 	}
 	if len(many) != 1 || many[0].ID != 5 || many[0].Embedded != "embed" || many[0].Alias != "alias" {
@@ -460,7 +460,7 @@ func TestExtraStructMappingAndUnsupportedTargets(t *testing.T) {
 	if err := setStruct(reflect.ValueOf(&one).Elem(), reflect.TypeOf(one), cols, badData); err == nil {
 		t.Fatalf("setStruct() invalid int error = nil")
 	}
-	if err := setSlice(reflect.ValueOf(&many).Elem(), reflect.TypeOf(many), cols, [][][]byte{badData}); err == nil {
+	if err := setSlice(reflect.ValueOf(&many).Elem(), cols, [][][]byte{badData}); err == nil {
 		t.Fatalf("setSlice() invalid int error = nil")
 	}
 

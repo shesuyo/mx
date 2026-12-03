@@ -1305,7 +1305,7 @@ func (r *SQLRows) ToStruct(v any) error {
 		}
 	case reflect.Slice:
 		if len(data) > 0 {
-			if err := setSlice(ms.rv, ms.rt, cols, data); err != nil {
+			if err := setSlice(ms.rv, cols, data); err != nil {
 				return err
 			}
 		}
