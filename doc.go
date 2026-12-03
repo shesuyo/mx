@@ -1,7 +1,3 @@
-// Package mx is a mysql orm lib
-
-// It is help us to use mysql
-
 // 目前设计只支持单数据库，后续重构后支持多数据库。
 
 // FEATURE:
@@ -24,6 +20,6 @@
 // 支持多数据库
 // 支持分表分库
 
-// 提倡复杂的SQL直接写SQL语句，不使用ORM
-
+// Package mx 是一个主要面向 MySQL 的轻量级 ORM，支持链式查询和结果映射。
+// 复杂查询建议直接使用 SQL。
 package mx

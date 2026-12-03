@@ -389,7 +389,7 @@ func (t *Table) Upsert(row map[string]any, updateFields ...string) error {
 	return t.UpsertContext(context.Background(), row, updateFields...)
 }
 
-// UpsertContext
+// UpsertContext Upsert
 func (t *Table) UpsertContext(ctx context.Context, row map[string]any, updateFields ...string) error {
 	switch {
 	case t.Driver != "" && t.Driver != "mysql":
@@ -734,47 +734,8 @@ func (t *Table) Count() int {
 	return count
 }
 
-// FullMember
-// 传入进来的数组，是这个关键属性的所有成员。
-// 如果没有关键属性，则关键属性过滤后为整个表。
-func (t *Table) FullMember(members []map[string]string, group string, groupValue any, key string) error {
-	var err error
-	memberCheckMap := make(map[string]bool, len(members))
-	for _, member := range members {
-		memberCheckMap[member[key]] = true
-	}
-	oData := t.Fields("id", key).Where(group+" = ?", groupValue).RowsMap()
-	oldCheckMap := make(map[string]bool, len(oData))
-	for _, r := range oData {
-		oldCheckMap[r[key]] = true
-	}
-	for _, r := range oData {
-		if !memberCheckMap[r[key]] {
-			_, err = t.Delete(map[string]any{"id": r["id"]})
-			if err != nil {
-				return err
-			}
-		}
-	}
-	for _, r := range members {
-		if !oldCheckMap[r[key]] {
-			m := make(map[string]any, 0)
-			for k, v := range r {
-				m[k] = v
-			}
-			m[group] = groupValue
-			_, err = t.Create(m)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return err
-}
-
 func setStruct(v reflect.Value, t reflect.Type, cols map[string]int, data [][]byte) (err error) {
 	for i := 0; i < t.NumField(); i++ {
-		// mx json toDBName(fieldName)
 		var (
 			dbFieldName string
 			f           = t.Field(i)
@@ -807,15 +768,9 @@ func setStruct(v reflect.Value, t reflect.Type, cols map[string]int, data [][]by
 				}
 			}
 			if dataIdx, ok := cols[dbFieldName]; ok {
-				// fmt.Println("SET:", sn, dbFieldName, string(data[cols[dbFieldName]]))
 				if err := setReflectValue(v.FieldByName(sn), data[dataIdx]); err != nil {
 					return err
 				}
-			} else {
-				// reflect.Type.Type 是名字 例如 main.Weapon
-				// reflect.Value.Kind() 是类型
-				// nss: not set struct/slice
-				// fmt.Println("NOT SET:", sn, f.Type, v.Kind() == reflect.Struct, dbFieldName)
 			}
 		}
 	}
@@ -828,7 +783,6 @@ func setSlice(v reflect.Value, cols map[string]int, data [][][]byte) (err error)
 		rnp := reflect.New(t)
 		rn := rnp.Elem()
 		for i := 0; i < t.NumField(); i++ {
-			// mx json toDBName(fieldName)
 			var (
 				dbFieldName string
 				f           = t.Field(i)
@@ -864,11 +818,6 @@ func setSlice(v reflect.Value, cols map[string]int, data [][][]byte) (err error)
 					if err := setReflectValue(rn.FieldByName(sn), data[k][dataIdx]); err != nil {
 						return fmt.Errorf("%s: %s", dbFieldName, err.Error())
 					}
-				} else {
-					// reflect.Type.Type 是名字 例如 main.Weapon
-					// reflect.Value.Kind() 是类型
-					// nss: not set struct/slice
-					// fmt.Println("NOT SET:", sn, f.Type, v.Kind() == reflect.Struct, dbFieldName)
 				}
 			}
 		}

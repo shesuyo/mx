@@ -152,7 +152,7 @@ func TestEdgeDataBaseStructCRUDErrors(t *testing.T) {
 	}
 }
 
-func TestEdgeTableMetadataCreateOrUpdateAndFullMemberErrors(t *testing.T) {
+func TestEdgeTableMetadataAndCreateOrUpdateError(t *testing.T) {
 	db := resetCRUDStubDB(t)
 
 	crudMu.Lock()
@@ -184,15 +184,6 @@ func TestEdgeTableMetadataCreateOrUpdateAndFullMemberErrors(t *testing.T) {
 	err := table.CreateOrUpdate(map[string]any{"name": "same", "age": 31}, "name")
 	if !errors.Is(err, ErrExec) {
 		t.Fatalf("CreateOrUpdate update error = %v, want ErrExec", err)
-	}
-
-	crudMu.Lock()
-	crudCountValue = "0"
-	crudExecErr = errors.New("full member failed")
-	crudMu.Unlock()
-	err = table.FullMember([]map[string]string{{"name": "alice"}}, "group_id", "g1", "name")
-	if err == nil || err.Error() != "full member failed" {
-		t.Fatalf("FullMember delete error = %v, want full member failed", err)
 	}
 }
 

@@ -476,42 +476,6 @@ func TestResultAndSortAdditionalBranches(t *testing.T) {
 	}
 }
 
-func TestTableFullMemberCreatesAndDeletesMissingMembers(t *testing.T) {
-	db := resetCRUDStubDB(t)
-	table := db.Table("user")
-
-	// FullMember 会删除旧集合里不存在的成员，并创建新集合里缺失的成员。
-	err := table.FullMember(
-		[]map[string]string{
-			{"name": "alice"},
-			{"name": "carol"},
-		},
-		"group_id",
-		"g1",
-		"name",
-	)
-	if err != nil {
-		t.Fatalf("FullMember() error = %v", err)
-	}
-
-	crudMu.Lock()
-	execs := append([]string(nil), crudExecs...)
-	crudMu.Unlock()
-
-	var sawDelete, sawCreate bool
-	for _, query := range execs {
-		if strings.Contains(query, "DELETE FROM `user`") {
-			sawDelete = true
-		}
-		if strings.Contains(query, "INSERT INTO `user`") {
-			sawCreate = true
-		}
-	}
-	if !sawDelete || !sawCreate {
-		t.Fatalf("FullMember execs = %#v, want delete and create", execs)
-	}
-}
-
 func TestDataBaseFindConnectionAndNestedFindAllWithStub(t *testing.T) {
 	db := resetCRUDStubDB(t)
 	db.tableColumns["coverage_parent"] = Columns{

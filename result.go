@@ -258,7 +258,7 @@ func (rm RowMap) Int32(field string, def ...int32) int32 {
 	return 0
 }
 
-// Incr
+// Incr 将 field 的整数值加上指定增量，写回字段并返回新值。默认增量为 1。
 func (rm RowMap) Incr(field string, num ...int) int {
 	val := 1
 	if len(num) > 0 {
@@ -292,8 +292,8 @@ func (rm RowMap) Float64(field string, def ...float64) float64 {
 }
 
 // Unmarshal json unmarshal
-func (r RowMap) Unmarshal(field string, v any) error {
-	return json.Unmarshal([]byte(r[field]), v)
+func (rm RowMap) Unmarshal(field string, v any) error {
+	return json.Unmarshal([]byte(rm[field]), v)
 }
 
 // RowsMap 旧代码适配
@@ -556,7 +556,7 @@ func (rm RowsMap) Filter(field, equal string) RowsMap {
 	return frm
 }
 
-// Filter 过滤指定字段
+// FilterContains 返回至少有一个指定字段包含 equal 的行。equal 为空字符串时返回全部行。
 func (rm RowsMap) FilterContains(fields []string, equal string) RowsMap {
 	if equal == "" {
 		return rm
@@ -900,9 +900,6 @@ func (rm RowsMap) MultiWarpByField(fields ...string) MultiWarps {
 				// tailID其实在这里是没有用的，因为不同的tailID,可能已经被除重了。
 				if levels[i][lIdx].tailID == levels[i+1][cIdx].preID {
 					levels[i][lIdx].Vals = append(levels[i][lIdx].Vals, levels[i+1][cIdx])
-				} else {
-					// not match
-					// fmt.Println(levels[i][lIdx].Name, levels[i][lIdx].tailID, levels[i+1][cIdx].Name, levels[i+1][cIdx].ID)
 				}
 			}
 		}
