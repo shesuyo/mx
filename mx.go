@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -282,6 +281,10 @@ func WithDebug(ctx context.Context) context.Context {
 	return context.WithValue(ctx, debugContextKey{}, true)
 }
 
+func debugEnabled(ctx context.Context) bool {
+	return ctx.Value(debugContextKey{}) == true
+}
+
 // WithContext 返回使用 ctx 的数据库副本，共享原连接池和字段缓存。
 func (db *DataBase) WithContext(ctx context.Context) *DataBase {
 	bound := *db
@@ -298,7 +301,7 @@ func (db *DataBase) requestContext() context.Context {
 
 // Log 在当前请求开启 SQL 调试时打印消息。
 func (db *DataBase) Log(args ...any) {
-	if db.requestContext().Value(debugContextKey{}) == true {
+	if debugEnabled(db.requestContext()) {
 		mxlog(args...)
 	}
 }
@@ -309,16 +312,9 @@ func (db *DataBase) LogSQL(sql string, args ...any) {
 }
 
 func (p *sqlPreview) printDebug(ctx context.Context) {
-	if ctx.Value(debugContextKey{}) == true {
+	if debugEnabled(ctx) {
 		mxlog(p.String())
 	}
-}
-
-// 如果发生了异常就打印调用栈。
-func (db *DataBase) stack(err error, preview string) {
-	buf := make([]byte, 1<<10)
-	runtime.Stack(buf, true)
-	log.Printf("%s\n%s\n%s\n", err.Error(), preview, buf)
 }
 
 /*
@@ -355,7 +351,7 @@ func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, p *sqlPr
 	st := time.Now()
 	p.printDebug(ctx)
 	rows, err := conn.QueryContext(ctx, p.query, p.args...)
-	db.logSQLResult(st, p, QueryWay, err)
+	db.logSQLResult(ctx, st, p, QueryWay, err)
 	return rows, err
 }
 
@@ -374,30 +370,49 @@ func (db *DataBase) execContext(ctx context.Context, conn sqlExecutor, query str
 	p := db.newSQLPreview(query, args)
 	p.printDebug(ctx)
 	ret, err := conn.ExecContext(ctx, query, args...)
-	db.logSQLResult(st, p, ExecWay, err)
+	db.logSQLResult(ctx, st, p, ExecWay, err)
 	return &SQLResult{result: ret, err: err}
 }
 
-func (db *DataBase) logSQLResult(st time.Time, p *sqlPreview, way LogSqlWay, err error) {
-	if err != nil {
-		db.stack(err, p.String())
-	}
+func (db *DataBase) logSQLResult(ctx context.Context, st time.Time, p *sqlPreview, way LogSqlWay, err error) {
 	if db.log == nil {
+		if err != nil {
+			logSQLError(ctx, err, p.String(), nil)
+		}
 		return
 	}
 	data := LogSqlData{
-		Sql:      p.String(),
 		Duration: time.Since(st),
-		Callers:  getCallers(),
+		Sql:      p.String(),
+		Callers:  getCallers(false),
 		Err:      err,
 		Way:      way,
 		Query:    p.query,
 		Args:     slices.Clone(p.args),
 	}
 	if err != nil {
+		logSQLError(ctx, err, data.Sql, data.Callers)
 		db.log.ErrSql(data)
 	}
 	db.log.LogSql(data)
+}
+
+// 标准日志复用 Logger 已采集的调用链，主动取消时省略调用位置。
+func logSQLError(ctx context.Context, err error, preview string, callers LogSqlCallers) {
+	var stack strings.Builder
+	if !errors.Is(err, context.Canceled) {
+		fullStack := debugEnabled(ctx)
+		if callers == nil {
+			callers = getCallers(!fullStack)
+		}
+		for _, caller := range callers {
+			fmt.Fprintf(&stack, "\n%s:%d %s", caller.File, caller.Line, caller.Function)
+			if !fullStack {
+				break
+			}
+		}
+	}
+	log.Printf("[MX ERROR] %v%s\n%s", err, stack.String(), preview)
 }
 
 // DB 返回一个DB链接，查询后一定要关闭col，而不能关闭*sql.DB。

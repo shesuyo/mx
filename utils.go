@@ -771,27 +771,41 @@ func mxlog(args ...any) {
 	fmt.Println(args...)
 }
 
-func getCallers() LogSqlCallers {
-	callers := LogSqlCallers{}
+// getCallers 只采集当前协程，跳过 mx 内部调用。调用链较深时按需扩容。
+func getCallers(firstOnly bool) LogSqlCallers {
 	pcs := make([]uintptr, 32)
-	// skip getCallers()
-	callDep := runtime.Callers(2, pcs)
-	frames := runtime.CallersFrames(pcs[:callDep])
 	for {
-		// frame: {"PC":13310021,"Func":{},"Function":"github.com/shesuyo/mx.getCallers","File":"C:/code/gopath/src/github.com/shesuyo/mx/utils.go","Line":562,"Entry":13309952}
-		frame, ok := frames.Next()
-		if strings.Index(frame.Function, "github.com/shesuyo/mx") == 0 {
-			continue
+		n := runtime.Callers(2, pcs)
+		// 只找最近的调用时，通常从第一批栈帧就能定位。
+		if firstOnly || n < len(pcs) {
+			callers := sqlCallers(pcs[:n], firstOnly)
+			if len(callers) > 0 || n < len(pcs) {
+				return callers
+			}
 		}
-		callers = append(callers, LogSqlCaller{
-			Function: frame.Function,
-			File:     frame.File,
-			Line:     frame.Line,
-		})
-		if frame.Function == "main.main" {
+		pcs = make([]uintptr, len(pcs)*2)
+	}
+}
+
+func sqlCallers(pcs []uintptr, firstOnly bool) LogSqlCallers {
+	callers := LogSqlCallers{}
+	frames := runtime.CallersFrames(pcs)
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.goexit" {
 			break
 		}
-		if !ok {
+		if frame.File != "" && !strings.HasPrefix(frame.Function, "github.com/shesuyo/mx.") {
+			callers = append(callers, LogSqlCaller{
+				Function: frame.Function,
+				File:     frame.File,
+				Line:     frame.Line,
+			})
+			if firstOnly || frame.Function == "main.main" {
+				break
+			}
+		}
+		if !more {
 			break
 		}
 	}

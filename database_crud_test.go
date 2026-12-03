@@ -588,6 +588,9 @@ func TestExecContextErrorsAndCancellation(t *testing.T) {
 				if len(log.logs) != 1 || len(log.errs) != 1 || log.logs[0].Way != ExecWay || log.logs[0].Sql != "UPDATE user SET name='alice'" || !errors.Is(log.logs[0].Err, tc.err) || !errors.Is(log.errs[0].Err, tc.err) {
 					t.Fatalf("exec logs = %#v, errors = %#v", log.logs, log.errs)
 				}
+				if len(log.errs[0].Callers) == 0 || !reflect.DeepEqual(log.errs[0].Callers, log.logs[0].Callers) {
+					t.Fatalf("两次日志回调都应保留调用链，得到 %#v", log)
+				}
 			})
 		}
 	}

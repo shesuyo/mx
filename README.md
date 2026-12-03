@@ -95,8 +95,8 @@ func loadUserOrders(r *http.Request, db *mx.DataBase, uid int) (mx.RowMap, mx.Ro
 - `db.WithContext(ctx)` 和 `table.WithContext(ctx)` 返回仅供当前请求使用的副本，保留连接池、字段缓存和已有查询条件。可在副本上继续使用 `RowsMap`、`Create`、`Update` 等方法。不要把请求副本赋回包级变量。
 - 显式传给 `QueryContext`、`ExecContext`、`StructContext` 等方法的上下文优先。跨函数时继续传递该上下文或副本。中间件可以将 `r.WithContext(mx.WithDebug(r.Context()))` 交给下游。未绑定的旧方法和绕过 mx 的 `db.DB()` 调用不会自动参与请求调试。
 - 原先的 `db.Debug(true)`、`table.Debug()`、`DebugSwitch` 和 `DebugClose` 已移除。迁移时在请求入口标记上下文，并将它传到每个需要调试的数据库调用。
-- `Config.Log` 和数据库执行错误的日志仍独立工作。调试 SQL 含参数值，请留意日志中的敏感信息。
-
+- SQL 执行失败时，标准日志会记录错误、最近一处 mx 包外的调用位置和 SQL 预览。开启 `WithDebug` 后会列出当前协程的包外调用链。请求主动取消（`context.Canceled`）时省略调用位置，超时仍保留。
+- `Config.Log` 独立于调试开关，仍可通过 `LogSqlData.Callers` 获取调用链。
 ## 查询构造器
 
 基础查询：
