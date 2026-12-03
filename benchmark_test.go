@@ -26,6 +26,22 @@ var (
 	benchmarkAnySink    any
 )
 
+func BenchmarkGetFullSQL(b *testing.B) {
+	for _, n := range []int{1, 128} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			query := "SELECT id FROM t WHERE id IN (" + strings.Repeat("?,", n-1) + "?)"
+			args := make([]any, n)
+			for i := range args {
+				args[i] = 1000 + i
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				benchmarkStringSink = GetFullSQL(query, args...)
+			}
+		})
+	}
+}
+
 // go test -run=^$ -bench "^(BenchmarkReflectFunc|BenchmarkAssertionFunc)$" -benchmem -count=5
 // goos: windows
 // goarch: amd64

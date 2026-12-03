@@ -464,11 +464,12 @@ func (s *Search) Explain(debug bool) Explain {
 		return Explain{}
 	}
 	query, args := s.Parse()
-	r := s.table.Query("EXPLAIN "+query, args...).RowMap()
+	p := s.table.newSQLPreview("EXPLAIN "+query, args)
+	r := s.table.DataBase.query(p).RowMap()
 	if debug {
 		fmt.Println(query)
 		fmt.Println(args)
-		fmt.Println(getFullSQL(query, args...))
+		fmt.Println(strings.TrimPrefix(p.String(), "EXPLAIN "))
 	}
 	e := Explain{
 		ID:           r.Int("id"),

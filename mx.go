@@ -8,6 +8,7 @@ import (
 	"log"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,11 +24,10 @@ var (
 	ErrArgs = errors.New("SQL参数错误")
 
 	ErrInsertRepeat = errors.New("重复插入")
-	// ErrSQLSyntaxc   = errors.New("SQL语法错误")
-	ErrInsertData  = errors.New("插入数据库异常")
-	ErrNoUpdateKey = errors.New("没有更新主键")
-	ErrNoDeleteKey = errors.New("删除需要条件")
-	ErrMayBeAttack = errors.New("可能受到攻击")
+	ErrInsertData   = errors.New("插入数据库异常")
+	ErrNoUpdateKey  = errors.New("没有更新主键")
+	ErrNoDeleteKey  = errors.New("删除需要条件")
+	ErrMayBeAttack  = errors.New("可能受到攻击")
 
 	ErrMustBeAddr     = errors.New("必须为值引用")
 	ErrMustBeSlice    = errors.New("必须为Slice")
@@ -305,36 +305,20 @@ func (db *DataBase) Log(args ...any) {
 
 // LogSQL 在当前请求开启 SQL 调试时打印带参数值的 SQL。
 func (db *DataBase) LogSQL(sql string, args ...any) {
-	logDebugSQL(db.requestContext(), sql, args...)
+	db.newSQLPreview(sql, args).printDebug(db.requestContext())
 }
 
-func logDebugSQL(ctx context.Context, sql string, args ...any) {
+func (p *sqlPreview) printDebug(ctx context.Context) {
 	if ctx.Value(debugContextKey{}) == true {
-		mxlog(getFullSQL(sql, args...))
+		mxlog(p.String())
 	}
-}
-
-func getFullSQL(sql string, args ...any) string {
-	for _, arg := range args {
-		switch arg.(type) {
-		case int, int64, int32, int16, int8, uint64, uint32, uint16, uint8:
-			sql = strings.Replace(sql, "?", fmt.Sprintf("%v", arg), 1)
-		default:
-			sql = strings.Replace(sql, "?", fmt.Sprintf("'%v'", arg), 1)
-		}
-	}
-	return sql
-}
-
-func GetFullSQL(sql string, args ...any) string {
-	return getFullSQL(sql, args...)
 }
 
 // 如果发生了异常就打印调用栈。
-func (db *DataBase) stack(err error, sql string, args ...any) {
+func (db *DataBase) stack(err error, preview string) {
 	buf := make([]byte, 1<<10)
 	runtime.Stack(buf, true)
-	log.Printf("%s\n%s\n%s\n", err.Error(), getFullSQL(sql, args...), buf)
+	log.Printf("%s\n%s\n%s\n", err.Error(), preview, buf)
 }
 
 /*
@@ -343,7 +327,11 @@ func (db *DataBase) stack(err error, sql string, args ...any) {
 
 // Query 通过连接池执行 SQL 查询，可以用 RowMap 或 RowsMap 读取结果。
 func (db *DataBase) Query(query string, args ...any) *SQLRows {
-	rows, err := db.queryContext(db.requestContext(), db.db, query, args...)
+	return db.query(db.newSQLPreview(query, args))
+}
+
+func (db *DataBase) query(p *sqlPreview) *SQLRows {
+	rows, err := db.queryContext(db.requestContext(), db.db, p)
 	return &SQLRows{rows: rows, err: err, driver: db.Driver}
 }
 
@@ -354,7 +342,7 @@ func (db *DataBase) QueryV2(query string, args ...any) *SQLRowsV2 {
 
 // QueryContext QueryV2 with ctx
 func (db *DataBase) QueryContext(ctx context.Context, query string, args ...any) *SQLRowsV2 {
-	rows, err := db.queryContext(ctx, db.db, query, args...)
+	rows, err := db.queryContext(ctx, db.db, db.newSQLPreview(query, args))
 	return &SQLRowsV2{rows: rows, err: err}
 }
 
@@ -363,26 +351,11 @@ type sqlExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, query string, args ...any) (*sql.Rows, error) {
+func (db *DataBase) queryContext(ctx context.Context, conn sqlExecutor, p *sqlPreview) (*sql.Rows, error) {
 	st := time.Now()
-	logDebugSQL(ctx, query, args...)
-	rows, err := conn.QueryContext(ctx, query, args...)
-	if err != nil {
-		db.stack(err, query, args...)
-	}
-	if db.log != nil {
-		lsd := LogSqlData{
-			Sql:      getFullSQL(query, args...),
-			Duration: time.Since(st),
-			Callers:  getCallers(),
-			Err:      err,
-			Way:      QueryWay,
-		}
-		if err != nil {
-			db.log.ErrSql(lsd)
-		}
-		db.log.LogSql(lsd)
-	}
+	p.printDebug(ctx)
+	rows, err := conn.QueryContext(ctx, p.query, p.args...)
+	db.logSQLResult(st, p, QueryWay, err)
 	return rows, err
 }
 
@@ -398,25 +371,33 @@ func (db *DataBase) ExecContext(ctx context.Context, query string, args ...any) 
 
 func (db *DataBase) execContext(ctx context.Context, conn sqlExecutor, query string, args ...any) *SQLResult {
 	st := time.Now()
-	logDebugSQL(ctx, query, args...)
+	p := db.newSQLPreview(query, args)
+	p.printDebug(ctx)
 	ret, err := conn.ExecContext(ctx, query, args...)
-	if err != nil {
-		db.stack(err, query, args...)
-	}
-	if db.log != nil {
-		lsd := LogSqlData{
-			Sql:      getFullSQL(query, args...),
-			Duration: time.Since(st),
-			Callers:  getCallers(),
-			Err:      err,
-			Way:      ExecWay,
-		}
-		if err != nil {
-			db.log.ErrSql(lsd)
-		}
-		db.log.LogSql(lsd)
-	}
+	db.logSQLResult(st, p, ExecWay, err)
 	return &SQLResult{result: ret, err: err}
+}
+
+func (db *DataBase) logSQLResult(st time.Time, p *sqlPreview, way LogSqlWay, err error) {
+	if err != nil {
+		db.stack(err, p.String())
+	}
+	if db.log == nil {
+		return
+	}
+	data := LogSqlData{
+		Sql:      p.String(),
+		Duration: time.Since(st),
+		Callers:  getCallers(),
+		Err:      err,
+		Way:      way,
+		Query:    p.query,
+		Args:     slices.Clone(p.args),
+	}
+	if err != nil {
+		db.log.ErrSql(data)
+	}
+	db.log.LogSql(data)
 }
 
 // DB 返回一个DB链接，查询后一定要关闭col，而不能关闭*sql.DB。

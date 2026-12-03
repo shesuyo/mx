@@ -32,11 +32,13 @@ type Logger interface {
 }
 
 type LogSqlData struct {
-	Sql      string        `json:"sql"`
+	Sql      string        `json:"sql"` // 展开参数后的 SQL 预览
 	Duration time.Duration `json:"duration"`
 	Callers  LogSqlCallers `json:"callers"`
 	Way      LogSqlWay     `json:"way"` // Query Exec
 	Err      error         `json:"err"`
+	Query    string        `json:"query"` // 实际传给驱动的 SQL 模板
+	Args     []any         `json:"-"`     // 绑定参数的浅拷贝，不随日志自动序列化
 }
 
 type LogSqlWay int

@@ -1090,7 +1090,7 @@ func TestExpandSliceReturnsCopyForAnySlice(t *testing.T) {
 
 func TestGetFullSQL(t *testing.T) {
 	got := GetFullSQL("SELECT * FROM t WHERE id = ? AND name = ? AND active = ?", 7, "alice", true)
-	want := "SELECT * FROM t WHERE id = 7 AND name = 'alice' AND active = 'true'"
+	want := "SELECT * FROM t WHERE id = 7 AND name = 'alice' AND active = 1"
 	if got != want {
 		t.Fatalf("GetFullSQL() = %q, want %q", got, want)
 	}

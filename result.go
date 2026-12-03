@@ -864,10 +864,6 @@ func (rm RowsMap) MultiWarpByField(fields ...string) MultiWarps {
 				Vals:   make([]MultiWarp, 0),
 			}
 
-			// fmt.Println(levelIdx, pre, tail, fmt.Sprintf("i:%d", i), fields[i])
-			// newWarp := MultiWarp{ID: r[fields[i]], Name: r[fields[i+1]], preID: r[fields[i-2]], tailID: r[fields[i+2]], Vals: make([]MultiWarp, 0)}
-			// fmt.Println(r, stringify(newWarp))
-			// newWarp := MultiWarp{ID: r[fields[i]], Name: r[fields[i+1]], preID: r[fields[i-2]], tailID: r[fields[i+2]]}
 			for _, level := range levels[levelIdx] {
 				if pre == tail {
 					isAppend = true
@@ -1535,36 +1531,6 @@ func (r *SQLRows) Scan(v any) error {
 	}
 	return r.rows.Err()
 }
-
-// SQLResult 是一个封装了sql.Result 的结构体
-//type SQLResult struct {
-//	ret sql.Result
-//	err error
-//}
-
-//// ID 获取插入的ID
-//func (r *SQLResult) ID() (int64, error) {
-//	if r.err != nil {
-//		return 0, r.err
-//	}
-//	id, err := r.ret.LastInsertId()
-//	if err != nil {
-//		return 0, err
-//	}
-//	return id, nil
-//}
-
-//// Effected 获取影响行数
-//func (r *SQLResult) Effected() (int64, error) {
-//	if r.err != nil {
-//		return 0, r.err
-//	}
-//	affected, err := r.ret.RowsAffected()
-//	if err != nil {
-//		return 0, err
-//	}
-//	return affected, nil
-//}
 
 // Explain sql explain struct
 type Explain struct {

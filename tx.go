@@ -72,7 +72,7 @@ func (tx *Tx) Query(query string, args ...any) *SQLRowsV2 {
 	if err := tx.check(); err != nil {
 		return &SQLRowsV2{err: err}
 	}
-	rows, err := tx.db.queryContext(tx.ctx, tx.raw, query, args...)
+	rows, err := tx.db.queryContext(tx.ctx, tx.raw, tx.db.newSQLPreview(query, args))
 	return &SQLRowsV2{rows: rows, err: err}
 }
 
