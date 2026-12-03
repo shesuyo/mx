@@ -192,6 +192,77 @@ func TestSearchMustInExpandsNonEmptySlice(t *testing.T) {
 	}
 }
 
+func TestInBatchExpandsBeforeSplitting(t *testing.T) {
+	db := newTestDBV2(t, func(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+		if len(args) == 0 || strings.Count(query, "?") != len(args) {
+			t.Errorf("query = %q, args = %v", query, args)
+			return nil, errors.New("分批查询参数异常")
+		}
+		return crudRowsFor([]string{"first", "last", "size"}, []driver.Value{
+			args[0].Value, args[len(args)-1].Value, int64(len(args)),
+		}), nil
+	})
+	table := db.Table("user")
+	want := RowsMap{
+		{
+			"first": "1",
+			"last":  "2",
+			"size":  "2",
+		},
+		{
+			"first": "3",
+			"last":  "4",
+			"size":  "2",
+		},
+		{
+			"first": "5",
+			"last":  "5",
+			"size":  "1",
+		},
+	}
+	for _, args := range [][]any{
+		{[]int{1, 2, 3, 4, 5}},
+		{[]string{"1", "2", "3", "4", "5"}},
+		{[]any{1, 2, 3, 4, 5}},
+		{1, 2, 3, 4, 5},
+	} {
+		if got := table.InBatch(2, "id", args...); !reflect.DeepEqual(got, want) {
+			t.Errorf("InBatch(%v) = %v, want %v", args, got, want)
+		}
+	}
+	if got := table.InBatch(2, "id", []int{}); got == nil || len(got) != 0 {
+		t.Fatalf("InBatch(empty) = %#v", got)
+	}
+	if got := table.InBatch(2, "id", []any{1, 2, nil}); len(got) != 2 || got[1].Int("size") != 1 || got[1]["first"] != "" {
+		t.Fatalf("InBatch(nil) = %v", got)
+	}
+	if got := table.InAuto("id", make([]int, 701)); len(got) != 2 || got[0].Int("size") != 700 || got[1].Int("size") != 1 {
+		t.Fatalf("InAuto(701) = %v", got)
+	}
+}
+
+func TestSearchScalarsUseColumnOrder(t *testing.T) {
+	db := newTestDBV2(t, func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+		return &testRowsV2{
+			cols: []string{"id", "amount", "id", "empty"},
+			values: [][]driver.Value{
+				{[]byte("1"), []byte("2.5"), []byte("7"), nil},
+				{[]byte("0"), []byte("3.5"), []byte("8"), nil},
+			},
+		}, nil
+	})
+	q := db.Table("user")
+	if q.Int() != 1 || q.String() != "1" || q.Float() != 1 || !q.Bool() {
+		t.Fatal("未指定字段时应读取第一行第一列")
+	}
+	if q.Int("id") != 7 || q.String("id") != "7" || q.Float("amount") != 2.5 || q.Bool("id") {
+		t.Fatal("按列名读取时，同名列应沿用 RowMap 的最后一列")
+	}
+	if q.String("empty") != "" || q.Int("missing") != 0 || q.MustIn("id").Bool() {
+		t.Fatal("空值、缺失字段或跳过查询时应返回零值")
+	}
+}
+
 func TestTableCloneKeepsSearchStateIndependent(t *testing.T) {
 	table := newUnitTable("user", "id")
 

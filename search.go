@@ -139,40 +139,32 @@ func (s *Search) WhereID(id any) *Search {
 	return s
 }
 
+// inValues 接收已展开的非空参数，避免把只有一个值的批次再次展开。
+func (s *Search) inValues(field string, args []any) *Search {
+	return s.Where(fmt.Sprintf("%s IN (%s)", field, placeholder(len(args))), args...)
+}
+
 // In 添加 field IN (...) 条件，args 可传多个值或单个切片；空参数时不添加条件。
 func (s *Search) In(field string, args ...any) *Search {
-	//in没有参数的话SQL就会报错
-	if len(args) == 0 {
-		return s
-	}
 	if len(args) == 1 {
 		args = expandSlice(args[0])
 	}
-	// 解析之后还可能为0
 	if len(args) == 0 {
 		return s
 	}
-	s.whereConditions = append(s.whereConditions, WhereCon{Query: fmt.Sprintf("%s IN (%s)", field, placeholder(len(args))), Args: args})
-	return s
+	return s.inValues(field, args)
 }
 
 // MustIn 添加 field IN (...) 条件，空参数或空切片时标记为无需查询。
 func (s *Search) MustIn(field string, args ...any) *Search {
-	// 强制 in nothing 不查询。
-	if len(args) == 0 {
-		s.noNeedQuery = true
-		return s
-	}
 	if len(args) == 1 {
 		args = expandSlice(args[0])
 	}
-	// 解析之后还可能为0
 	if len(args) == 0 {
 		s.noNeedQuery = true
 		return s
 	}
-	s.whereConditions = append(s.whereConditions, WhereCon{Query: fmt.Sprintf("%s IN (%s)", field, placeholder(len(args))), Args: args})
-	return s
+	return s.inValues(field, args)
 }
 
 // NotIn 添加 field NOT IN (...) 条件，args 可传多个值或单个切片；空参数时不添加条件。
@@ -418,12 +410,8 @@ func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (wa
 		if columns == nil {
 			columns = s.table.getColumns
 		}
-		cols := columns(tablename)
-		for _, col := range cols {
-			if col.Name == field {
-				warpStr = "`" + tablename + "`.`" + field + "`"
-				break
-			}
+		if columns(tablename).HaveColumn(field) {
+			warpStr = "`" + tablename + "`.`" + field + "`"
 		}
 	}
 	return
@@ -431,14 +419,17 @@ func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (wa
 
 //结果展示
 
+func (s *Search) queryRow() *SQLRows {
+	if s.noNeedQuery {
+		return &SQLRows{}
+	}
+	query, args := s.Clone().Parse()
+	return s.table.Query(query, args...)
+}
+
 // RowMap 执行查询并返回第一行字符串键值映射；无需查询时返回空 RowMap。
 func (s *Search) RowMap() RowMap {
-	if s.noNeedQuery {
-		return RowMap{}
-	}
-	nb := (*s).Clone()
-	query, args := nb.Parse()
-	return s.table.Query(query, args...).RowMap()
+	return s.queryRow().RowMap()
 }
 
 // RowMapE 底层新版v2实现
@@ -551,52 +542,24 @@ func (s *Search) DoubleSlice() (map[string]int, [][]string) {
 
 // Int 执行查询并返回单个 int 值；指定字段时读取该字段，否则读取第一行的第一个字段。
 func (s *Search) Int(args ...string) int {
-	row := s.RowMap()
-	if len(args) == 0 {
-		for _, v := range row {
-			i, _ := strconv.Atoi(v)
-			return i
-		}
-	} else {
-		i, _ := strconv.Atoi(row[args[0]])
-		return i
-	}
-	return 0
+	i, _ := strconv.Atoi(s.String(args...))
+	return i
 }
 
 // String 执行查询并返回单个 string 值；指定字段时读取该字段，否则读取第一行的第一个字段。
 func (s *Search) String(args ...string) string {
-	row := s.RowMap()
-	if len(args) == 0 {
-		for _, v := range row {
-			return v
-		}
-	} else {
-		return row[args[0]]
-	}
-	return ""
+	return s.queryRow().scalar(args)
 }
 
 // Float 执行查询并返回单个 float64 值；指定字段时读取该字段，否则读取第一行的第一个字段。
 func (s *Search) Float(args ...string) float64 {
-	row := s.RowMap()
-	val := "0"
-	if len(args) == 0 {
-		for _, v := range row {
-			val = v
-			break
-		}
-	} else {
-		val = row[args[0]]
-	}
-	f, _ := strconv.ParseFloat(val, 64)
+	f, _ := strconv.ParseFloat(s.String(args...), 64)
 	return f
 }
 
 // Bool 执行查询并返回单个 bool 值；指定字段时读取该字段，否则读取第一行的第一个字段。
 func (s *Search) Bool(args ...string) bool {
-	row := s.RowMap()
-	return row.Bool(args...)
+	return s.String(args...) == "1"
 }
 
 // Deprecated: 请使用Struct代替

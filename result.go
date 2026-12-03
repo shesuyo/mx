@@ -1354,38 +1354,55 @@ func (r *SQLRows) ToStruct(v any) (err error) {
 	return nil
 }
 
-// RowMap RowMap
-func (r *SQLRows) RowMap() RowMap {
-	rowMap := make(RowMap)
-	if r.err != nil {
-		return rowMap
-	}
-	if r.rows == nil {
-		return rowMap
+// readFirst 按列顺序读取第一行。驱动缓冲只在回调期间有效。
+func (r *SQLRows) readFirst(read func([]string, []sql.RawBytes)) {
+	if r.err != nil || r.rows == nil {
+		return
 	}
 	defer r.finishRead(r.debug.begin())
 
 	cols, err := r.columns()
-	if err != nil {
-		return rowMap
+	if err != nil || len(cols) == 0 || !r.rows.Next() {
+		return
 	}
-	containers := make([]any, len(cols))
-	for i := range containers {
-		containers[i] = &sql.RawBytes{}
+	raw := make([]sql.RawBytes, len(cols))
+	dest := make([]any, len(cols))
+	for i := range raw {
+		dest[i] = &raw[i]
 	}
+	if r.scan(dest...) != nil || r.rows.Err() != nil {
+		return
+	}
+	read(cols, raw)
+}
 
-	if r.rows.Next() {
-		if err := r.scan(containers...); err != nil {
-			return RowMap{}
+func (r *SQLRows) scalar(fields []string) string {
+	var value string
+	r.readFirst(func(cols []string, raw []sql.RawBytes) {
+		if len(fields) == 0 {
+			value = string(raw[0])
+			return
 		}
-		for i := range cols {
-			rowMap[cols[i]] = string(*containers[i].(*sql.RawBytes))
+		// 同名列沿用 RowMap 后一列覆盖前一列的规则。
+		for i, col := range slices.Backward(cols) {
+			if col == fields[0] {
+				value = string(raw[i])
+				return
+			}
 		}
-	}
-	if err := r.rows.Err(); err != nil {
-		return RowMap{}
-	}
-	return rowMap
+	})
+	return value
+}
+
+// RowMap 返回第一行，查不到记录或读取失败时返回空映射。
+func (r *SQLRows) RowMap() RowMap {
+	row := RowMap{}
+	r.readFirst(func(cols []string, raw []sql.RawBytes) {
+		for i, col := range cols {
+			row[col] = string(raw[i])
+		}
+	})
+	return row
 }
 
 // DoubleSlice 用于追求效率和更低的内存，但是使用比较不方便。

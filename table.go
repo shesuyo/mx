@@ -616,25 +616,31 @@ func (t *Table) In(field string, args ...any) *Table {
 	return t.Clone().Search.In(field, args...).table
 }
 
-// InBatch batch in query
+// InBatch 按参数个数分批查询，按批次顺序合并结果。
 func (t *Table) InBatch(batchSize int, field string, args ...any) RowsMap {
-	if batchSize <= 0 || len(args) == 0 {
+	if batchSize <= 0 || len(args) == 0 || t.noNeedQuery {
 		return RowsMap{}
 	}
+	if len(args) == 1 {
+		args = expandSlice(args[0])
+	}
+	if len(args) == 0 {
+		return RowsMap{}
+	}
+	if len(args) <= batchSize {
+		return t.Clone().inValues(field, args).RowsMap()
+	}
 
-	batchCount := (len(args) + batchSize - 1) / batchSize
+	batchCount := 1 + (len(args)-1)/batchSize
 	batchRows := make([]RowsMap, batchCount)
-	wg := sync.WaitGroup{}
-	wg.Add(batchCount)
+	var wg sync.WaitGroup
 	for i := range batchCount {
 		start := i * batchSize
 		end := min(start+batchSize, len(args))
-		batch := append([]any(nil), args[start:end]...)
-		table := t.Clone()
-		go func(idx int) {
-			defer wg.Done()
-			batchRows[idx] = table.Search.MustIn(field, batch...).table.RowsMap()
-		}(i)
+		query := t.Clone().inValues(field, args[start:end])
+		wg.Go(func() {
+			batchRows[i] = query.RowsMap()
+		})
 	}
 	wg.Wait()
 
@@ -645,7 +651,7 @@ func (t *Table) InBatch(batchSize int, field string, args ...any) RowsMap {
 	return rs
 }
 
-// InAuto InBatch 700
+// InAuto 每批最多查询 700 个值。
 func (t *Table) InAuto(field string, args ...any) RowsMap {
 	return t.InBatch(700, field, args...)
 }

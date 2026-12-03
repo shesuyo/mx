@@ -150,6 +150,18 @@ func BenchmarkSliceGet19(b *testing.B) {
 	}
 }
 
+func BenchmarkParseWideTable(b *testing.B) {
+	cols := make([]string, 100)
+	for i := range cols {
+		cols[i] = fmt.Sprintf("col_%d", i)
+	}
+	q := newUnitTable("user", cols...).Fields(cols[:12]...).WhereID(1)
+	b.ReportAllocs()
+	for b.Loop() {
+		q.Parse()
+	}
+}
+
 func BenchmarkClone(b *testing.B) {
 	requireIntegrationUserTable(b)
 	for b.Loop() {
