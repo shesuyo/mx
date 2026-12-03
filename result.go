@@ -849,8 +849,7 @@ func (rm RowsMap) MultiWarpByField(fields ...string) MultiWarps {
 			for j := 2; j < i; j += 2 {
 				ps = append(ps, r[fields[j]])
 			}
-			var pre string //preID: r[fields[i-2]],
-			pre = strings.Join(ps, "-")
+			pre := strings.Join(ps, "-")
 			var tail string
 			if pre == "" {
 				tail = r[fields[i]]

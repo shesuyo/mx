@@ -14,7 +14,7 @@ import (
 
 const edgeSlowPingDriverName = "mx_edge_slow_ping_stub_test"
 
-var edgeHookErr = errors.New("edge hook failed")
+var errEdgeHook = errors.New("edge hook failed")
 
 func init() {
 	sql.Register(edgeSlowPingDriverName, edgeSlowPingDriver{})
@@ -59,21 +59,21 @@ func (edgeSaveHookModel) DBName() string { return "user" }
 
 func (m *edgeSaveHookModel) BeforeCreate() error {
 	if m.FailBeforeCreate {
-		return edgeHookErr
+		return errEdgeHook
 	}
 	return nil
 }
 
 func (m *edgeSaveHookModel) BeforeUpdate() error {
 	if m.FailBeforeUpdate {
-		return edgeHookErr
+		return errEdgeHook
 	}
 	return nil
 }
 
 func (m *edgeSaveHookModel) AfterUpdate() error {
 	if m.FailAfterUpdate {
-		return edgeHookErr
+		return errEdgeHook
 	}
 	return nil
 }
@@ -83,16 +83,16 @@ func TestEdgeTableSaveHookAndExecErrors(t *testing.T) {
 	table := db.Table("user")
 
 	// Save 创建路径会先执行 BeforeCreate，钩子失败时不应该继续写库。
-	if _, err := table.Save(&edgeSaveHookModel{Name: "bad", FailBeforeCreate: true}); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Save before create error = %v, want %v", err, edgeHookErr)
+	if _, err := table.Save(&edgeSaveHookModel{Name: "bad", FailBeforeCreate: true}); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Save before create error = %v, want %v", err, errEdgeHook)
 	}
 
 	// 更新路径的前置和后置钩子都要把错误向调用方透出。
-	if _, err := table.Save(&edgeSaveHookModel{ID: 1, Name: "bad", FailBeforeUpdate: true}); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Save before update error = %v, want %v", err, edgeHookErr)
+	if _, err := table.Save(&edgeSaveHookModel{ID: 1, Name: "bad", FailBeforeUpdate: true}); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Save before update error = %v, want %v", err, errEdgeHook)
 	}
-	if _, err := table.Save(&edgeSaveHookModel{ID: 1, Name: "bad", FailAfterUpdate: true}); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Save after update error = %v, want %v", err, edgeHookErr)
+	if _, err := table.Save(&edgeSaveHookModel{ID: 1, Name: "bad", FailAfterUpdate: true}); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Save after update error = %v, want %v", err, errEdgeHook)
 	}
 
 	crudMu.Lock()
@@ -106,8 +106,8 @@ func TestEdgeTableSaveHookAndExecErrors(t *testing.T) {
 	crudExecErr = nil
 	crudMu.Unlock()
 	models := []edgeSaveHookModel{{Name: "ok"}, {Name: "bad", FailBeforeCreate: true}}
-	if _, err := table.Save(&models); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Save slice stops on hook error = %v, want %v", err, edgeHookErr)
+	if _, err := table.Save(&models); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Save slice stops on hook error = %v, want %v", err, errEdgeHook)
 	}
 }
 
@@ -115,8 +115,8 @@ func TestEdgeDataBaseStructCRUDErrors(t *testing.T) {
 	db := resetCRUDStubDB(t)
 
 	// DataBase.Create 应直接返回结构体钩子的错误。
-	if _, err := db.Create(&edgeSaveHookModel{Name: "bad", FailBeforeCreate: true}); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("DataBase.Create hook error = %v, want %v", err, edgeHookErr)
+	if _, err := db.Create(&edgeSaveHookModel{Name: "bad", FailBeforeCreate: true}); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("DataBase.Create hook error = %v, want %v", err, errEdgeHook)
 	}
 
 	crudMu.Lock()

@@ -398,7 +398,7 @@ func TestMySQLV2ConversionErrors(t *testing.T) {
 		{"bit_to_bool", "b'1'", true, func(err error) bool { return errors.Is(err, strconv.ErrSyntax) }},
 		{"json", "'{invalid'", mysqlJSONPayloadV2{ID: 7}, func(err error) bool { var target *json.SyntaxError; return errors.As(err, &target) }},
 		{"time_to_datetime", "CAST('25:34:56' AS TIME)", time.Now(), func(err error) bool { var target *time.ParseError; return errors.As(err, &target) }},
-		{"scanner", "1", nativeErrorScannerV2{}, func(err error) bool { return errors.Is(err, nativeScannerErrorV2) }},
+		{"scanner", "1", nativeErrorScannerV2{}, func(err error) bool { return errors.Is(err, errNativeScannerV2) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			model := reflect.StructOf([]reflect.StructField{{Name: "Value", Type: reflect.TypeOf(test.initial)}})

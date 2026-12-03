@@ -928,7 +928,7 @@ type afterFindErrModel struct {
 }
 
 func (m *afterFindErrModel) AfterFind() error {
-	return edgeHookErr
+	return errEdgeHook
 }
 
 func TestModelStructSetStructAndTableStructWithStub(t *testing.T) {
@@ -980,16 +980,16 @@ func TestModelStructSetStructAndTableStructWithStub(t *testing.T) {
 	}
 
 	var errModel afterFindErrModel
-	if err := table.WhereID(1).Struct(&errModel); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Table.Struct AfterFind error = %v, want %v", err, edgeHookErr)
+	if err := table.WhereID(1).Struct(&errModel); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Table.Struct AfterFind error = %v, want %v", err, errEdgeHook)
 	}
 	var errStructModels []afterFindErrModel
-	if err := table.Where("age > ?", 20).Struct(&errStructModels); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Table.Struct slice AfterFind error = %v, want %v", err, edgeHookErr)
+	if err := table.Where("age > ?", 20).Struct(&errStructModels); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Table.Struct slice AfterFind error = %v, want %v", err, errEdgeHook)
 	}
 	var errModels []afterFindErrModel
-	if err := table.Where("age > ?", 20).ToStruct(&errModels); !errors.Is(err, edgeHookErr) {
-		t.Fatalf("Table.ToStruct slice AfterFind error = %v, want %v", err, edgeHookErr)
+	if err := table.Where("age > ?", 20).ToStruct(&errModels); !errors.Is(err, errEdgeHook) {
+		t.Fatalf("Table.ToStruct slice AfterFind error = %v, want %v", err, errEdgeHook)
 	}
 
 	noQuery := table.MustIn("id")

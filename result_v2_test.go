@@ -20,13 +20,13 @@ type queryFuncV2 func(context.Context, string, []driver.NamedValue) (driver.Rows
 type testConnectorV2 struct{ query queryFuncV2 }
 
 func (c testConnectorV2) Connect(context.Context) (driver.Conn, error) {
-	return testConnV2{query: c.query}, nil
+	return testConnV2(c), nil
 }
-func (c testConnectorV2) Driver() driver.Driver { return testDriverV2{query: c.query} }
+func (c testConnectorV2) Driver() driver.Driver { return testDriverV2(c) }
 
 type testDriverV2 struct{ query queryFuncV2 }
 
-func (d testDriverV2) Open(string) (driver.Conn, error) { return testConnV2{query: d.query}, nil }
+func (d testDriverV2) Open(string) (driver.Conn, error) { return testConnV2(d), nil }
 
 type testConnV2 struct{ query queryFuncV2 }
 
@@ -376,11 +376,11 @@ func TestSQLRowsV2StructMappingAndOwnedValues(t *testing.T) {
 	}
 }
 
-var hookErrorV2 = errors.New("after find failure")
+var errHookV2 = errors.New("after find failure")
 
 type hookModelV2 struct{ ID int }
 
-func (*hookModelV2) AfterFind() error { return hookErrorV2 }
+func (*hookModelV2) AfterFind() error { return errHookV2 }
 
 func TestSQLRowsV2StructValidationAndConversionErrors(t *testing.T) {
 	for _, dst := range []any{nil, basicModelV2{}, (*basicModelV2)(nil), new(int), new([]int)} {
@@ -404,7 +404,7 @@ func TestSQLRowsV2StructValidationAndConversionErrors(t *testing.T) {
 		})
 	}
 	one := hookModelV2{ID: 99}
-	if err := queryTestRowsV2(t, sampleTestRowsV2()).Struct(&one); !errors.Is(err, hookErrorV2) || one.ID != 99 {
+	if err := queryTestRowsV2(t, sampleTestRowsV2()).Struct(&one); !errors.Is(err, errHookV2) || one.ID != 99 {
 		t.Fatalf("hook failure = %#v, %v", one, err)
 	}
 	lis := []basicModelV2{{ID: 99}}
@@ -759,11 +759,11 @@ func (s *nativeValueScannerV2) Scan(value any) error {
 	return nil
 }
 
-var nativeScannerErrorV2 = errors.New("native scanner failed")
+var errNativeScannerV2 = errors.New("native scanner failed")
 
 type nativeErrorScannerV2 struct{}
 
-func (*nativeErrorScannerV2) Scan(any) error { return nativeScannerErrorV2 }
+func (*nativeErrorScannerV2) Scan(any) error { return errNativeScannerV2 }
 
 func TestSQLRowsV2ScannersReceiveNativeValues(t *testing.T) {
 	wantTime := time.Date(2026, 11, 11, 12, 13, 14, 123456789, time.UTC)
@@ -800,7 +800,7 @@ func TestSQLRowsV2ScannersReceiveNativeValues(t *testing.T) {
 	var target struct{ Value nativeErrorScannerV2 }
 	source := &testRowsV2{cols: []string{"value"}, values: [][]driver.Value{{int64(7)}}}
 	err := queryTestRowsV2(t, source).Struct(&target)
-	if !errors.Is(err, nativeScannerErrorV2) || !strings.Contains(err.Error(), "Value") || source.closed.Load() != 1 {
+	if !errors.Is(err, errNativeScannerV2) || !strings.Contains(err.Error(), "Value") || source.closed.Load() != 1 {
 		t.Fatalf("Scanner error = %v, closes = %d", err, source.closed.Load())
 	}
 }
@@ -901,7 +901,7 @@ func TestSQLRowsV2IntegerFallbackPreservesErrorOrderAndValues(t *testing.T) {
 		First  nativeErrorScannerV2
 		Number int
 	}
-	if err := queryTestRowsV2(t, source).Struct(&ordered); !errors.Is(err, nativeScannerErrorV2) || errors.Is(err, strconv.ErrSyntax) {
+	if err := queryTestRowsV2(t, source).Struct(&ordered); !errors.Is(err, errNativeScannerV2) || errors.Is(err, strconv.ErrSyntax) {
 		t.Fatalf("integer parsing changed field error order: %v", err)
 	}
 	source = &testRowsV2{
