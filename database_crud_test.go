@@ -886,6 +886,52 @@ func TestTableCRUDHelpersWithStub(t *testing.T) {
 	}
 }
 
+func TestTableSaveBatchOmitFields(t *testing.T) {
+	for _, kind := range []string{"values", "pointers"} {
+		t.Run(kind, func(t *testing.T) {
+			db, d := txTestDatabase(t)
+			table := db.Table("user")
+			table.Columns["age"] = Column{Name: "age"}
+			table.Columns["created_at"] = Column{Name: "created_at", DataType: "datetime"}
+			models := []crudSaveModel{
+				{Name: "alice", Age: 30, CreatedAt: "2026-01-01 10:00:00"},
+				{ID: 8, Name: "bob", Age: 40, CreatedAt: "2026-01-02 10:00:00"},
+			}
+			var batch any = &models
+			if kind == "pointers" {
+				batch = &[]*crudSaveModel{&models[0], &models[1]}
+			}
+			rsp, err := table.Save(batch, OmitFields{"age"}, OmitFields{"created_at"})
+			if err != nil || *rsp != (SaveResp{}) {
+				t.Fatalf("批量保存返回 %#v, %v", rsp, err)
+			}
+			if len(d.calls) != 2 {
+				t.Fatalf("应执行一次新增和一次更新，实际调用 %v", d.calls)
+			}
+			for i, op := range []string{"INSERT", "UPDATE"} {
+				q := d.calls[i].query
+				if !strings.HasPrefix(q, op) || !strings.Contains(q, "`name`") ||
+					strings.Contains(q, "`age`") || strings.Contains(q, "`created_at`") {
+					t.Errorf("批量保存字段错误 %s", q)
+				}
+			}
+			if models[0].ID != 17 || models[0].BeforeCreateCount != 1 || models[0].AfterCreateCount != 1 ||
+				models[1].ID != 8 || models[1].BeforeUpdateCount != 1 || models[1].AfterUpdateCount != 1 {
+				t.Fatalf("主键回填或钩子调用异常 %#v", models)
+			}
+		})
+	}
+}
+
+func TestTableSaveBatchStopsAtNil(t *testing.T) {
+	db, d := txTestDatabase(t)
+	models := []*crudSaveModel{{Name: "alice"}, nil, {Name: "bob"}}
+	_, err := db.Table("user").Save(&models)
+	if !errors.Is(err, ErrMustBeAddr) || len(d.calls) != 1 || models[0].ID != 17 || models[2].ID != 0 {
+		t.Fatalf("遇到空指针后应停止保存，错误 %v，调用记录 %v", err, d.calls)
+	}
+}
+
 func TestTableSaveAndDataBaseStructCRUDWithStub(t *testing.T) {
 	db := resetCRUDStubDB(t)
 	table := db.Table("user")

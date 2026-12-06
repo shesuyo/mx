@@ -141,37 +141,35 @@ type SaveResp struct {
 	RowsAffect int
 }
 
+// OmitFields 指定 Save 时忽略的数据库列名
 type OmitFields []string
 
+// Save 保存结构体或逐条保存切片，遇到错误时停止。
 func (t *Table) Save(obj any, args ...any) (rsp *SaveResp, err error) {
 	rsp = &SaveResp{}
 	v := reflect.ValueOf(obj)
-	if v.Kind() != reflect.Pointer {
+	if v.Kind() != reflect.Pointer || v.IsNil() {
 		return rsp, ErrMustBeAddr
 	}
 	switch v.Elem().Kind() {
 	case reflect.Struct:
-		// 没有id一定是创建，有id且不会0才是更新。
-		isCreate := true
 		rID := v.Elem().FieldByName("ID")
-		if rID.IsValid() {
-			if Int(rID.Interface()) != 0 {
-				isCreate = false
+		isCreate := !rID.IsValid() || Int(rID.Interface()) == 0
+		before := BeforeUpdate
+		if isCreate {
+			before = BeforeCreate
+		}
+		if err := callModelHook(v, before); err != nil {
+			return rsp, err
+		}
+		m := structToMap(v, t)
+		for _, arg := range args {
+			fields, _ := arg.(OmitFields)
+			for _, field := range fields {
+				delete(m, field)
 			}
 		}
 		if isCreate {
-			if err := callModelHook(v, BeforeCreate); err != nil {
-				return rsp, err
-			}
-			m := structToMap(v, t)
-			for _, arg := range args {
-				switch plug := arg.(type) {
-				case OmitFields:
-					for _, field := range plug {
-						delete(m, field)
-					}
-				}
-			}
 			for k, v := range m {
 				if k == "id" && (v == "" || v == 0) {
 					delete(m, "id")
@@ -194,18 +192,6 @@ func (t *Table) Save(obj any, args ...any) (rsp *SaveResp, err error) {
 				return rsp, err
 			}
 		} else {
-			if err := callModelHook(v, BeforeUpdate); err != nil {
-				return rsp, err
-			}
-			m := structToMap(v, t)
-			for _, arg := range args {
-				switch plug := arg.(type) {
-				case OmitFields:
-					for _, field := range plug {
-						delete(m, field)
-					}
-				}
-			}
 			ra, err := t.Update(m)
 			if err != nil {
 				return rsp, err
@@ -216,14 +202,15 @@ func (t *Table) Save(obj any, args ...any) (rsp *SaveResp, err error) {
 			}
 		}
 	case reflect.Slice:
-		if v.Elem().Len() == 0 {
-			return rsp, nil
-		}
-		ve := v.Elem()
-		sLen := ve.Len()
-		for i := range sLen {
-			_, err := t.Save(ve.Index(i).Addr().Interface())
-			if err != nil {
+		rows := v.Elem()
+		for i := range rows.Len() {
+			row := rows.Index(i)
+			if row.Kind() != reflect.Pointer {
+				row = row.Addr()
+			} else if row.Type().Elem().Kind() != reflect.Struct {
+				return rsp, ErrNotSupportType
+			}
+			if _, err := t.Save(row.Interface(), args...); err != nil {
 				return rsp, err
 			}
 		}
