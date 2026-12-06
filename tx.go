@@ -142,21 +142,8 @@ func (t *TxTable) Create(row map[string]any, checks ...string) (int, error) {
 	if err := t.check(); err != nil {
 		return 0, err
 	}
-	if len(checks) > 0 {
-		conditions := make([]string, len(checks))
-		args := make([]any, len(checks))
-		for i, key := range checks {
-			conditions[i] = "`" + key + "` = ? "
-			args[i] = row[key]
-		}
-		query := fmt.Sprintf("SELECT COUNT(*) AS total FROM `%s` WHERE %s", t.table.Name(), strings.Join(conditions, "AND "))
-		var check struct{ Total int }
-		if err := t.tx.Query(query, args...).Struct(&check); err != nil {
-			return 0, err
-		}
-		if check.Total > 0 {
-			return 0, ErrInsertRepeat
-		}
+	if err := t.table.checkInsert(row, checks, t.tx.Query); err != nil {
+		return 0, err
 	}
 	fields, args := ksvs(row)
 	query := fmt.Sprintf("INSERT INTO `%s` (%s) VALUES (%s)", t.table.Name(), strings.Join(fields, ","), argslice(len(fields)))

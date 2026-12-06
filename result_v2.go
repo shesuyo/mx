@@ -68,6 +68,28 @@ func (r *SQLRowsV2) finish(err error) error {
 	return err
 }
 
+// readCount 读取 COUNT(*) 的单列结果，缺少结果时不能按零处理。
+func (r *SQLRowsV2) readCount() (count uint64, err error) {
+	r.debug.begin()
+	defer func() { err = r.finish(err) }()
+	if r.rows == nil || !r.rows.Next() {
+		if err := r.Err(); err != nil {
+			return 0, err
+		}
+		return 0, sql.ErrNoRows
+	}
+	if err := r.rows.Scan(&count); err != nil {
+		return 0, err
+	}
+	if r.debug != nil {
+		r.debug.rows++
+	}
+	if r.rows.Next() {
+		return 0, errors.New("mx: 查重查询返回多行")
+	}
+	return count, nil
+}
+
 // RowMap 返回第一行；无记录时返回空映射，SQL NULL 转为空字符串。
 func (r *SQLRowsV2) RowMap() (row RowMap, err error) {
 	r.debug.begin()

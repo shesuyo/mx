@@ -738,6 +738,55 @@ func TestTableUpsertErrors(t *testing.T) {
 	}
 }
 
+func TestCreateStopsOnCheckFailure(t *testing.T) {
+	db, d := txTestDatabase(t)
+	table := db.Table("user")
+	row := map[string]any{
+		"name": "alice",
+		"age":  30,
+	}
+	failure := errors.New("查重失败")
+	d.queryErr = failure
+	if err := table.CreateOrUpdate(row, "name"); !errors.Is(err, failure) {
+		t.Errorf("CreateOrUpdate 未返回查重错误，得到 %v", err)
+	}
+	d.queryErr = nil
+	d.count = "bad"
+	if id, err := table.Create(row, "name"); id != 0 || err == nil || errors.Is(err, ErrInsertRepeat) {
+		t.Errorf("查重结果无效，Create 返回 %d, %v", id, err)
+	}
+	if d.committed != 0 || len(d.calls) != 2 {
+		t.Fatalf("查重失败后仍执行了其他 SQL，调用记录 %v", d.calls)
+	}
+}
+
+func TestCreateRejectsIncompleteCount(t *testing.T) {
+	failure := errors.New("读取查重结果失败")
+	zero := [][]driver.Value{{int64(0)}}
+	for _, tc := range []struct {
+		name string
+		rows *testRowsV2
+		want error
+	}{
+		{"empty", &testRowsV2{}, sql.ErrNoRows},
+		{"iteration", &testRowsV2{values: zero, failAt: 1, nextErr: failure}, failure},
+		{"close", &testRowsV2{values: zero, closeErr: failure}, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.rows.cols = []string{"total"}
+			db := newTestDBV2(t, func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+				return tc.rows, nil
+			})
+			id, err := db.Table("user").Create(map[string]any{
+				"name": "alice",
+			}, "name")
+			if id != 0 || !errors.Is(err, tc.want) || tc.rows.closed.Load() != 1 {
+				t.Fatalf("Create 返回 %d, %v，期望 %v，关闭次数 %d", id, err, tc.want, tc.rows.closed.Load())
+			}
+		})
+	}
+}
+
 func TestTableCRUDHelpersWithStub(t *testing.T) {
 	db := resetCRUDStubDB(t)
 	table := db.Table("user")

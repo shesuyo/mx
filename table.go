@@ -232,22 +232,31 @@ func (t *Table) Save(obj any, args ...any) (rsp *SaveResp, err error) {
 	return rsp, nil
 }
 
-// Create 创建
-// check 如果有，则会判断表里面以这几个字段为唯一的话，数据库是否存在此条数据，如果有就不插入了。
-// 所有ORM的底层。FormXXX， (*DataBase)CRUD
+func (t *Table) checkInsert(row map[string]any, checks []string, query func(string, ...any) *SQLRowsV2) error {
+	if len(checks) == 0 {
+		return nil
+	}
+	conditions := make([]string, len(checks))
+	args := make([]any, len(checks))
+	for i, key := range checks {
+		conditions[i] = quoteMySQLIdentifier(key) + " = ?"
+		args[i] = row[key]
+	}
+	q := fmt.Sprintf("SELECT COUNT(*) AS total FROM %s WHERE %s", quoteMySQLIdentifier(t.tableName), strings.Join(conditions, " AND "))
+	count, err := query(q, args...).readCount()
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return ErrInsertRepeat
+	}
+	return nil
+}
+
+// Create 插入一条记录并返回 ID。指定查重字段时，重复返回 ErrInsertRepeat，查重失败直接返回错误。
 func (t *Table) Create(m map[string]any, checks ...string) (int, error) {
-	//INSERT INTO `feedback` (`task_id`, `template_question_id`, `question_options_id`, `suggestion`, `member_id`) VALUES ('1', '1', '1', '1', '1')
-	if len(checks) > 0 {
-		names := []string{}
-		values := []any{}
-		for _, check := range checks {
-			names = append(names, "`"+check+"`"+" = ? ")
-			values = append(values, m[check])
-		}
-		// SELECT COUNT(*) FROM `feedback` WHERE `task_id` = ? AND `member_id` = ?
-		if t.Query(fmt.Sprintf("SELECT COUNT(*) FROM `%s` WHERE %s", t.tableName, strings.Join(names, "AND ")), values...).Int() > 0 {
-			return 0, ErrInsertRepeat
-		}
+	if err := t.checkInsert(m, checks, t.QueryV2); err != nil {
+		return 0, err
 	}
 	ks, vs := ksvs(m)
 	id, err := t.Exec(fmt.Sprintf("INSERT INTO `%s` (%s) VALUES (%s)", t.tableName, strings.Join(ks, ","), argslice(len(ks))), vs...).LastInsertId()

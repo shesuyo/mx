@@ -298,6 +298,10 @@ err := db.Table("user").CreateOrUpdate(map[string]any{
 }, "email")
 ```
 
+指定查重字段后，`Create` 和 `CreateOrUpdate` 只有在确认没有匹配记录时才插入。查重查询或结果读取失败时，直接返回错误，不执行插入或更新。已有匹配记录时，`Create` 返回 `ErrInsertRepeat`，`CreateOrUpdate` 更新其余字段。
+
+查重和写入分两步执行。需要保证并发写入时数据唯一，请在数据库中建立对应的唯一索引。
+
 ### 按 MySQL 唯一键写入
 
 `Table.Upsert(row, updateFields...)` 用一条 `INSERT ... ON DUPLICATE KEY UPDATE` 插入 `row`。主键或任一唯一索引发生冲突时，仅用本次 `row` 的值覆盖指定列。比如订阅表以 `(appid, openid, template_id)` 为联合唯一键，重复上报时只覆盖 `times`，传 `0` 可以清零。

@@ -261,7 +261,7 @@ func TestTransactionUnboundTable(t *testing.T) {
 	}
 }
 
-func TestTransactionCreateErrorsLeaveTableBehaviorUnchanged(t *testing.T) {
+func TestTransactionCreateErrors(t *testing.T) {
 	db, d := txTestDatabase(t)
 	table := db.Table("user")
 	row := map[string]any{
@@ -271,8 +271,8 @@ func TestTransactionCreateErrorsLeaveTableBehaviorUnchanged(t *testing.T) {
 	err := db.Transaction(func(tx *Tx) error {
 		bound := table.WithTx(tx)
 		d.queryErr = failure
-		if _, err := table.Create(row, "name"); err != nil {
-			t.Fatalf("普通表查重的兼容行为发生变化 %v", err)
+		if id, err := table.Create(row, "name"); id != 0 || err != failure {
+			t.Fatalf("普通表查重失败，返回 %d, %v", id, err)
 		}
 		if _, err := bound.Create(row, "name"); err != failure {
 			t.Fatalf("事务查重未返回原错误 %v", err)
@@ -285,7 +285,7 @@ func TestTransactionCreateErrorsLeaveTableBehaviorUnchanged(t *testing.T) {
 		_, err := bound.Create(row)
 		return err
 	})
-	if err != failure || d.committed != 1 {
+	if err != failure || d.committed != 0 {
 		t.Fatalf("查重或写入失败后已提交 %d 笔，错误 %v", d.committed, err)
 	}
 }
