@@ -156,57 +156,46 @@ func argslice(l int) string {
 	return strings.Join(s, ",")
 }
 
-var (
-	structTagMu  sync.RWMutex
-	structTagMap map[string][]string = make(map[string][]string, 19977)
-)
+// 只缓存结构体字段对应的列名，写入时再按当前表的列筛选。
+var structTagMap sync.Map
 
-func getTags(v reflect.Value, t reflect.Type, table *Table) []string {
-	structName := t.String()
-	structTagMu.RLock()
-	tags, ok := structTagMap[structName]
-	structTagMu.RUnlock()
-	if ok {
-		return tags
+func getTags(t reflect.Type) []string {
+	if tags, ok := structTagMap.Load(t); ok {
+		return tags.([]string)
 	}
-	structTagMu.Lock()
-	numField := v.NumField()
-	tags = make([]string, numField)
-	for i := range numField {
-		fieldName := t.Field(i).Tag.Get("mx")
-		if fieldName != "-" {
-			if fieldName == "" {
-				fieldName = toDBName(t.Field(i).Name)
-			}
-			if fieldName != "" && table.HaveColumn(fieldName) {
-				tags[i] = fieldName
-			}
+	tags := make([]string, t.NumField())
+	for i := range tags {
+		field := t.Field(i)
+		name := field.Tag.Get("mx")
+		if name == "-" {
+			continue
 		}
+		if name == "" {
+			name = toDBName(field.Name)
+		}
+		tags[i] = name
 	}
-	structTagMap[structName] = tags
-	structTagMu.Unlock()
-	return tags
+	actual, _ := structTagMap.LoadOrStore(t, tags)
+	return actual.([]string)
 }
 
-// structToMap 将结构体转换成map[string]interface{}
-// fields 指定只转换的字段，int不受限制
+// structToMap 提取当前表可写入的结构体字段。
 func structToMap(v reflect.Value, table *Table) map[string]any {
 	v = reflect.Indirect(v)
-	t := v.Type()
-	numField := v.NumField()
-	m := make(map[string]any, numField)
-	tags := getTags(v, t, table)
+	tags := getTags(v.Type())
+	m := make(map[string]any, len(tags))
 
-	for i := range numField {
-		if tags[i] == "" {
+	for i, name := range tags {
+		column, ok := table.Columns[name]
+		if name == "" || !ok {
 			continue
 		}
 		refField := v.Field(i)
 		fieldVal := refField.Interface()
-		if tags[i] == "id" && isReflectZero(refField) {
+		if name == "id" && isReflectZero(refField) {
 			continue
 		}
-		if fieldVal == "" && (table.Columns[tags[i]].DataType == "datetime" || table.Columns[tags[i]].DataType == "date") {
+		if fieldVal == "" && (column.DataType == "datetime" || column.DataType == "date") {
 			continue
 		}
 		if refField.Kind() == reflect.Struct || refField.Kind() == reflect.Slice {
@@ -217,7 +206,7 @@ func structToMap(v reflect.Value, table *Table) map[string]any {
 				fieldVal = "null"
 			}
 		}
-		m[tags[i]] = fieldVal
+		m[name] = fieldVal
 	}
 
 	return m

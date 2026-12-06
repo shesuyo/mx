@@ -232,43 +232,44 @@ func Test_argslice(t *testing.T) {
 	}
 }
 
-func Test_getTags(t *testing.T) {
-	type args struct {
-		v     reflect.Value
-		t     reflect.Type
-		table *Table
+func TestGetTagsDistinguishesSameNamedTypes(t *testing.T) {
+	type record struct {
+		Name string
 	}
-	tests := []struct {
-		name string
-		args args
-		want []string
-	}{}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := getTags(tt.args.v, tt.args.t, tt.args.table); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("getTags() = %v, want %v", got, tt.want)
-			}
-		})
+	if got := getTags(reflect.TypeFor[record]()); !reflect.DeepEqual(got, []string{"name"}) {
+		t.Fatalf("getTags() = %v, want [name]", got)
+	}
+	{
+		type record struct {
+			Name string `mx:"nickname"`
+		}
+		if got := getTags(reflect.TypeFor[record]()); !reflect.DeepEqual(got, []string{"nickname"}) {
+			t.Fatalf("getTags() = %v, want [nickname]", got)
+		}
 	}
 }
 
-func Test_structToMap(t *testing.T) {
-	type args struct {
-		v     reflect.Value
-		table *Table
+func TestStructToMapUsesCurrentTableColumns(t *testing.T) {
+	type record struct {
+		Name  string
+		Alias string `mx:"nickname"`
 	}
-	tests := []struct {
-		name string
-		args args
-		want map[string]any
-	}{}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := structToMap(tt.args.v, tt.args.table); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("structToMap() = %v, want %v", got, tt.want)
-			}
-		})
+	v := reflect.ValueOf(record{Name: "alice", Alias: "ally"})
+	first := &Table{Columns: Columns{
+		"name": {},
+	}}
+	second := &Table{Columns: Columns{
+		"nickname": {},
+	}}
+	check := func(table *Table, key, value string) {
+		t.Helper()
+		if got := structToMap(v, table); len(got) != 1 || got[key] != value {
+			t.Fatalf("structToMap() = %#v, want only %s=%q", got, key, value)
+		}
 	}
+	check(first, "name", "alice")
+	check(second, "nickname", "ally")
+	check(first, "name", "alice")
 }
 
 func TestPlaceholder(t *testing.T) {
@@ -859,8 +860,8 @@ func TestGetTagsAndStructToMap(t *testing.T) {
 	}
 	v := reflect.ValueOf(record)
 
-	gotTags := getTags(v, v.Type(), table)
-	wantTags := []string{"id", "name", "nickname", "", "", "empty_date", "profile", "tags"}
+	gotTags := getTags(v.Type())
+	wantTags := []string{"id", "name", "nickname", "", "missing", "empty_date", "profile", "tags"}
 	if !reflect.DeepEqual(gotTags, wantTags) {
 		t.Fatalf("getTags() = %#v, want %#v", gotTags, wantTags)
 	}
