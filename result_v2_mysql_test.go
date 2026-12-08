@@ -226,27 +226,18 @@ func checkMySQLTypeV2(t *testing.T, database *DataBase, test mysqlTypeCaseV2, fr
 		reflect.StructField{Name: "Text", Type: reflect.TypeFor[string](), Tag: `mx:"value"`},
 	))
 	for _, model := range []reflect.Type{plain, shared} {
-		for _, shape := range []string{"single", "slice", "pointers"} {
-			targetType := model
-			switch shape {
-			case "slice":
-				targetType = reflect.SliceOf(model)
-			case "pointers":
-				targetType = reflect.SliceOf(reflect.PointerTo(model))
-			}
-			target := reflect.New(targetType)
-			if shape == "slice" {
-				err = table.StructContext(context.Background(), target.Interface())
-			} else {
-				err = table.QueryV2(query, args...).Struct(target.Interface())
-			}
-			if err != nil {
-				t.Fatalf("V2 %s: %v", shape, err)
-			}
-			assertMySQLTypeValuesV2(t, target.Elem(), test.want, refs)
+		one := reflect.New(model)
+		if err := table.QueryV2(query, args...).Struct(one.Interface()); err != nil {
+			t.Fatalf("V2 single: %v", err)
 		}
+		assertMySQLTypeValuesV2(t, one.Elem(), test.want, refs)
+		many := reflect.New(reflect.SliceOf(model))
+		if err := table.StructContext(context.Background(), many.Interface()); err != nil {
+			t.Fatalf("V2 slice: %v", err)
+		}
+		assertMySQLTypeValuesV2(t, many.Elem(), test.want, refs)
 	}
-	// 旧接口仅测试既有的单结构体及值切片支持，防止新扫描器影响兼容路径。
+	// 用相同数据检查旧接口的兼容性。
 	for _, single := range []bool{false, true} {
 		targetType := plain
 		if !single {
@@ -274,11 +265,7 @@ func assertMySQLTypeValuesV2(t *testing.T, result reflect.Value, want []any, ref
 		}
 		values = nil
 		for i := 0; i < result.Len(); i++ {
-			value := result.Index(i)
-			if value.Kind() == reflect.Pointer {
-				value = value.Elem()
-			}
-			values = append(values, value)
+			values = append(values, result.Index(i))
 		}
 	}
 	for i, value := range values {
@@ -375,10 +362,6 @@ func TestMySQLV2NullableAndEmpty(t *testing.T) {
 			many := append([]nullableModel(nil), want...)
 			if err := database.QueryV2(query).Struct(&many); err != nil || many == nil || len(many) != 0 {
 				t.Fatalf("empty slice Struct = %#v, %v", many, err)
-			}
-			pointers := []*nullableModel{&one}
-			if err := database.QueryV2(query).Struct(&pointers); err != nil || pointers == nil || len(pointers) != 0 {
-				t.Fatalf("empty pointer slice Struct = %#v, %v", pointers, err)
 			}
 		})
 	}

@@ -174,6 +174,9 @@ func TestTransactionMixedTableAndSQL(t *testing.T) {
 		if err := bound.Struct(&dst); err != nil || dst.Visible != 6 {
 			t.Fatalf("Struct = %v, %v", dst, err)
 		}
+		if err := bound.MustIn("id").Struct(new([]*struct{ Visible int })); !errors.Is(err, ErrNotSupportType) {
+			t.Fatalf("TxTable.Struct pointer slice error = %v", err)
+		}
 		if r := base.RowMap(); r["visible"] != "0" {
 			t.Fatalf("普通查询读到了未提交的数据 %v", r)
 		}

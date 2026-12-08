@@ -204,6 +204,9 @@ func TestSQLRowsV2EmptyAndSkippedResults(t *testing.T) {
 	if err := table.StructContext(context.Background(), &lis); err != nil || lis == nil {
 		t.Fatalf("MustIn StructContext() = %#v, %v", lis, err)
 	}
+	if err := table.StructContext(context.Background(), new([]*basicModelV2)); !errors.Is(err, ErrNotSupportType) {
+		t.Fatalf("MustIn StructContext pointer slice error = %v", err)
+	}
 }
 
 func TestSQLRowsV2ErrorsDiscardPartialResults(t *testing.T) {
@@ -357,9 +360,10 @@ func TestSQLRowsV2StructMappingAndOwnedValues(t *testing.T) {
 	if string(one.Bytes) != "bytes" || !one.Payload.OK || !reflect.DeepEqual(one.List, []int{1, 2}) || one.Dict["x"] != 3 || one.When.Format(time.DateTime) != "2026-11-11 12:13:14" || !one.Null.Valid || one.Null.String != "nullable" || !one.NullAt.Valid || one.Text != "text:abc" || string(one.Custom.raw) != "custom" || one.Ignored != "" || one.Calls != 1 {
 		t.Fatalf("complex fields = %#v", one)
 	}
-	var pointers []*richModelV2
-	if err := queryTestRowsV2(t, newRows()).Struct(&pointers); err != nil || len(pointers) != 1 || pointers[0].Name != "alice" || pointers[0].Calls != 1 {
-		t.Fatalf("pointer slice = %#v, %v", pointers, err)
+	type models []richModelV2
+	var many models
+	if err := queryTestRowsV2(t, newRows()).Struct(&many); err != nil || !reflect.DeepEqual(many, models{one}) {
+		t.Fatalf("named slice = %#v, %v", many, err)
 	}
 	var list []basicModelV2
 	if err := queryTestRowsV2(t, sampleTestRowsV2()).Struct(&list); err != nil || !reflect.DeepEqual(list, []basicModelV2{{ID: 7, Name: "alice"}, {Name: "bobby"}}) {
@@ -383,11 +387,28 @@ type hookModelV2 struct{ ID int }
 func (*hookModelV2) AfterFind() error { return errHookV2 }
 
 func TestSQLRowsV2StructValidationAndConversionErrors(t *testing.T) {
-	for _, dst := range []any{nil, basicModelV2{}, (*basicModelV2)(nil), new(int), new([]int)} {
+	original := &basicModelV2{ID: 99}
+	pointers := []*basicModelV2{original}
+	for _, tt := range []struct {
+		dst  any
+		want error
+	}{
+		{nil, ErrMustBeAddr},
+		{basicModelV2{}, ErrMustBeAddr},
+		{(*basicModelV2)(nil), ErrMustBeAddr},
+		{new(int), ErrNotSupportType},
+		{new([]int), ErrNotSupportType},
+		{new(*basicModelV2), ErrNotSupportType},
+		{&pointers, ErrNotSupportType},
+	} {
 		source := sampleTestRowsV2()
-		if err := queryTestRowsV2(t, source).Struct(dst); err == nil || source.closed.Load() != 1 {
-			t.Fatalf("Struct(%T) = %v, closes = %d", dst, err, source.closed.Load())
+		result := queryTestRowsV2(t, source)
+		if err := result.Struct(tt.dst); !errors.Is(err, tt.want) || !errors.Is(result.Err(), tt.want) || source.closed.Load() != 1 {
+			t.Fatalf("Struct(%T) = %v, Err = %v, want %v, closes = %d", tt.dst, err, result.Err(), tt.want, source.closed.Load())
 		}
+	}
+	if len(pointers) != 1 || pointers[0] != original || original.ID != 99 {
+		t.Fatalf("rejected pointer slice changed: %#v", pointers)
 	}
 	for _, bad := range []struct {
 		col string

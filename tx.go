@@ -134,7 +134,7 @@ func (t *TxTable) RowMap() (RowMap, error) { return t.rows().RowMap() }
 // RowsMap 返回所有行，查不到记录时返回空切片。
 func (t *TxTable) RowsMap() (RowsMap, error) { return t.rows().RowsMap() }
 
-// Struct 把查询结果写入 dst。传结构体指针读一行，传结构体切片指针读多行。
+// Struct 只接受 *T 和 *[]T，T 为结构体，分别读取一行和多行。
 func (t *TxTable) Struct(dst any) error { return t.rows().Struct(dst) }
 
 // Create 插入一条记录并返回新记录的 ID。传入 checks 时先查重，已有记录的这些字段值都相同就返回 ErrInsertRepeat。

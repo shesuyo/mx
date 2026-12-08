@@ -530,7 +530,7 @@ row, err := db.QueryV2("SELECT id, name FROM user WHERE id = ?", 1).RowMap()
 // 请求查询：将调用方上下文直接传到底层数据库。
 rows, err := db.QueryContext(ctx, "SELECT id, name FROM user WHERE age > ?", 18).RowsMap()
 
-// 结构体：单条传结构体指针，多条传切片指针。
+// 单条传 *T，多条传 *[]T，T 为结构体。
 var user User
 err = db.QueryContext(ctx, "SELECT * FROM user WHERE id = ?", 1).Struct(&user)
 var users []User
@@ -559,7 +559,7 @@ V2 结果规则：
 
 - `RowMap()` 无记录时返回非 nil 的空映射和 `nil`；`RowsMap()` 无记录时返回非 nil 的空切片和 `nil`。SQL `NULL` 仍转为空字符串。
 - Map 读取失败时返回 `nil, err`。查询、列信息、扫描、迭代和关闭错误都会返回；`errors.Is` 可检查上下文取消、超时或被包装的原始错误。
-- `Struct()` 支持 `*T`、`*[]T`、`*[]*T`，其中 `T` 是结构体。成功时覆盖目标；未查询的字段为零值；单条无记录时保留目标，多条无记录时写入空切片。失败时保留调用方原目标，会缺失部分数据。
+- `Struct()` 只接受 `*T` 和 `*[]T`，其中 `T` 是结构体。成功时覆盖目标，未查询的字段为零值。单条无记录时保留目标，多条无记录时写入空切片。失败时保留原目标，不写入部分结果。
 - 字段沿用 `mx` 标签优先、其次 `json` 标签、最后字段名转换的规则，支持 `mx:"-"`、嵌入字段、指针、JSON、时间和 `sql.Scanner`。字段转换错误直接返回，包含类型、字段、列名及原始错误。递归指针字段未被查询时不影响其他字段；查询非 NULL 值时返回可用 `errors.Is(err, mx.ErrNotSupportType)` 判断的类型错误，NULL 对应 nil 指针。
 - `time.Time` 和 `sql.Scanner` 字段接收原始驱动值，时间精度与时区保持不变，驱动字节值会复制后交付。原生时间也可读入 `sql.Null[time.Time]`；文本日期仍按既有规则读入 `time.Time` / `sql.NullTime`，其他自定义 Scanner 按自身的 `Scan` 规则处理。
 - `Struct()` 对每条记录调用 `AfterFinder.AfterFind()`，钩子错误直接返回；不自动查询关联。钩子在临时结果上执行，其外部副作用不会因为后续失败而撤销。
@@ -609,7 +609,7 @@ $env:MX_INTEGRATION='0'
 go test -run '^TestMySQLV2' -count=1 -v
 ```
 
-类型用例覆盖有符号／无符号整数边界、FLOAT、DOUBLE、DECIMAL、BOOLEAN、BIT、字符与二进制、四种 TEXT／BLOB、ENUM、SET、日期时间和微秒精度、JSON 结构体／切片／映射，以及 GEOMETRY／POINT 原始字节。分别执行普通 SQL 和预处理查询，并切换 `parseTime=false/true`。检查 V2 的 Map、单结构体、值切片和指针切片、Scanner 与普通字段共享一列、跨行数据独立性，同时对照旧 `SQLRows` 和 `Table.Struct`。另有 NULL、空值、`sql.Null*`、空结果、转换失败、SQL 错误和上下文取消／超时测试。
+类型用例覆盖有符号／无符号整数边界、FLOAT、DOUBLE、DECIMAL、BOOLEAN、BIT、字符与二进制、四种 TEXT／BLOB、ENUM、SET、日期时间和微秒精度、JSON 结构体／切片／映射，以及 GEOMETRY／POINT 原始字节。分别执行普通 SQL 和预处理查询，并切换 `parseTime=false/true`。检查 V2 的 Map、单结构体、结构体值切片、Scanner 与普通字段共享一列、跨行数据独立性，同时对照旧 `SQLRows` 和 `Table.Struct`。另有 NULL、空值、`sql.Null*`、空结果、转换失败、SQL 错误和上下文取消／超时测试。
 
 选择 Go 字段类型时，DECIMAL 的完整精度用字符串或自定义 Scanner 保存；BIT 使用二进制字节，TIME 使用字符串或自定义 Scanner 表达时长。`sql.Null[time.Time]` 需要驱动返回原生时间（`parseTime=true`）；文本日期可用 `time.Time`／`sql.NullTime`。空间字段仅校验原始字节读取，未覆盖全部空间子类型或 VECTOR 的解析。类型回归验证正确性，性能结果仍以七列基准的实际测量范围为准。
 

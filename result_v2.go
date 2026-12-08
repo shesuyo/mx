@@ -138,7 +138,7 @@ func (r *SQLRowsV2) RowsMap() (result RowsMap, err error) {
 	return result, nil
 }
 
-// Struct 读取到结构体或结构体切片指针；成功后覆盖目标，失败时不写入部分结果。
+// Struct 只接受 *T 和 *[]T，T 为结构体。成功后覆盖目标，失败时保留原值。
 // 单条无记录时保留目标，多条无记录时写入空切片；支持 AfterFinder，不自动查询关联。
 func (r *SQLRowsV2) Struct(v any) (err error) {
 	r.debug.begin()
@@ -158,24 +158,16 @@ func (r *SQLRowsV2) Struct(v any) (err error) {
 		return ErrMustBeAddr
 	}
 	target = ptr.Elem()
-	elemType := target.Type()
-	isSlice := elemType.Kind() == reflect.Slice
-	ptrElem := false
-	if isSlice {
-		elemType = elemType.Elem()
-		ptrElem = elemType.Kind() == reflect.Pointer
-		if ptrElem {
-			elemType = elemType.Elem()
-		}
-	}
-	if elemType.Kind() != reflect.Struct {
-		return fmt.Errorf("%w: %s", ErrNotSupportType, target.Type())
+	elemType, err := structElemType(target.Type())
+	if err != nil {
+		return err
 	}
 	scan, err := r.scanner()
 	if err != nil {
 		return err
 	}
 	result = reflect.New(target.Type()).Elem()
+	isSlice := target.Kind() == reflect.Slice
 	if isSlice {
 		result.Set(reflect.MakeSlice(target.Type(), 0, 0))
 		found = true
@@ -239,10 +231,6 @@ bindIntegers:
 			result.Grow(1)
 			result.SetLen(n + 1)
 			elem = result.Index(n)
-			if ptrElem {
-				elem.Set(reflect.New(elemType))
-				elem = elem.Elem()
-			}
 		}
 		for i := range plan {
 			binding := &plan[i]

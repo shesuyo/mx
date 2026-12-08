@@ -1221,8 +1221,10 @@ func TestModelStructSetStructAndTableStructWithStub(t *testing.T) {
 	if err := table.Where("age > ?", 20).ToStruct(new(int)); err == nil {
 		t.Fatalf("Table.ToStruct unsupported error = nil")
 	}
-	if err := table.Where("age > ?", 20).Struct(new(int)); err == nil {
-		t.Fatalf("Table.Struct unsupported error = nil")
+	for _, dst := range []any{new(int), new([]int), new([]*afterFindModel), new(*afterFindModel)} {
+		if err := table.Struct(dst); !errors.Is(err, ErrNotSupportType) {
+			t.Fatalf("Table.Struct(%T) = %v, want ErrNotSupportType", dst, err)
+		}
 	}
 
 	var errModel afterFindErrModel
@@ -1239,6 +1241,9 @@ func TestModelStructSetStructAndTableStructWithStub(t *testing.T) {
 	}
 
 	noQuery := table.MustIn("id")
+	if err := noQuery.Struct(new([]*afterFindModel)); !errors.Is(err, ErrNotSupportType) {
+		t.Fatalf("Struct noNeedQuery pointer slice error = %v", err)
+	}
 	if err := noQuery.Struct(&tableModel); err != nil {
 		t.Fatalf("Struct noNeedQuery error = %v", err)
 	}

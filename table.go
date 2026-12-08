@@ -912,26 +912,21 @@ func (ms *ModelStruct) setSlice(t *Table, cols map[string]int, datas [][][]byte,
 	return nil
 }
 
-// Struct no auto query
+// Struct 只接受 *T 和 *[]T，T 为结构体，不自动查询关联。
 func (t *Table) Struct(v any) error {
-	if t.noNeedQuery {
-		return nil
-	}
 	ms, err := NewModelStruct(v)
 	if err != nil {
 		fmt.Println("Struct 报错啦", err)
 		return err
 	}
-	s := t.Search.Clone()
-	query, args := s.Parse()
-	if err := t.structStream(ms, query, args...); err != nil {
+	if err := t.structStream(ms); err != nil {
 		fmt.Println("Struct 报错啦", err)
 		return err
 	}
 	return nil
 }
 
-// StructContext 底层新版v2实现
+// StructContext 使用 V2 查询，只接受 *T 和 *[]T，T 为结构体。
 func (t *Table) StructContext(ctx context.Context, v any) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -977,13 +972,28 @@ func (errs structParseErrors) Error() string {
 	return fmt.Sprintf("%s and %d more errors", errs[0].Error(), len(errs)-1)
 }
 
-func (t *Table) structStream(ms *ModelStruct, query string, args ...any) (err error) {
-	switch ms.rt.Kind() {
-	case reflect.Struct, reflect.Slice:
-	default:
-		return errors.New("Unsupport Type " + ms.rt.Kind().String())
+func structElemType(target reflect.Type) (reflect.Type, error) {
+	elem := target
+	if elem.Kind() == reflect.Slice {
+		elem = elem.Elem()
+	}
+	if elem.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("%w: %s", ErrNotSupportType, target)
+	}
+	return elem, nil
+}
+
+func (t *Table) structStream(ms *ModelStruct) (err error) {
+	elemType, err := structElemType(ms.rt)
+	if err != nil {
+		return err
+	}
+	if t.noNeedQuery {
+		return nil
 	}
 
+	s := t.Search.Clone()
+	query, args := s.Parse()
 	sr := t.Query(query, args...)
 	if sr.err != nil {
 		return sr.err
@@ -1003,10 +1013,6 @@ func (t *Table) structStream(ms *ModelStruct, query string, args ...any) (err er
 		colIndex[col] = i
 	}
 
-	elemType := ms.rt
-	if ms.rt.Kind() == reflect.Slice {
-		elemType = ms.rt.Elem()
-	}
 	plan := buildStructFieldPlan(elemType, colIndex)
 	rawResult := make([][]byte, len(cols))
 	dest := make([]any, len(cols))
