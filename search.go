@@ -264,6 +264,28 @@ func (s *Search) parseContext(ctx context.Context) (string, []any) {
 	return work.parse(func(name string) Columns { return s.table.getColumnsContext(ctx, name) })
 }
 
+// 单个条件保留原文，多个条件分别加括号，避免 OR 改变其他条件的作用范围。
+func buildConditionClause(prefix string, conditions []WhereCon, args []any) (string, []any) {
+	switch len(conditions) {
+	case 0:
+		return "", args
+	case 1:
+		return prefix + conditions[0].Query, append(args, conditions[0].Args...)
+	}
+	var b strings.Builder
+	b.WriteString(prefix)
+	for i, c := range conditions {
+		if i > 0 {
+			b.WriteString(" AND ")
+		}
+		b.WriteByte('(')
+		b.WriteString(c.Query)
+		b.WriteByte(')')
+		args = append(args, c.Args...)
+	}
+	return b.String(), args
+}
+
 func (s *Search) parse(columns func(string) Columns) (string, []any) {
 	if s.noNeedQuery {
 		return "", []any{}
@@ -274,18 +296,14 @@ func (s *Search) parse(columns func(string) Columns) (string, []any) {
 	// 让下一次追加 JOIN 时使用新数组，避免覆盖其他查询的 JOIN 条件。
 	s.joinConditions = slices.Clip(s.joinConditions)
 	var (
-		fields       string
-		joins        string
-		paddingwhere string
-		wheres       []string
-		groupby      string
-		having       string
-		orderby      string
-		limit        string
-		offset       string
+		fields  string
+		joins   string
+		groupby string
+		orderby string
+		limit   string
+		offset  string
 	)
 	fieldList := append([]string(nil), s.fields...)
-	args := []any{}
 	if len(fieldList) == 0 {
 		fields = "*"
 	} else {
@@ -303,22 +321,11 @@ func (s *Search) parse(columns func(string) Columns) (string, []any) {
 	for _, joincon := range s.joinConditions {
 		joins += fmt.Sprintf(" LEFT JOIN %s ON %s", joincon.TableName, joincon.Condition)
 	}
-	for _, wherecon := range s.whereConditions {
-		paddingwhere = " WHERE "
-		wheres = append(wheres, wherecon.Query)
-		args = append(args, wherecon.Args...)
-	}
+	where, args := buildConditionClause(" WHERE ", s.whereConditions, []any{})
 	if len(s.groupConditions) > 0 {
 		groupby = " GROUP BY " + strings.Join(s.groupConditions, ",")
 	}
-	if len(s.havingConditions) > 0 {
-		hcs := []string{}
-		for _, c := range s.havingConditions {
-			hcs = append(hcs, c.Query)
-			args = append(args, c.Args...)
-		}
-		having = " HAVING " + strings.Join(hcs, " AND ")
-	}
+	having, args := buildConditionClause(" HAVING ", s.havingConditions, args)
 	if len(s.orderbyConditions) > 0 {
 		orderby = " ORDER BY " + strings.Join(s.orderbyConditions, ",")
 	}
@@ -330,12 +337,11 @@ func (s *Search) parse(columns func(string) Columns) (string, []any) {
 		offset = " OFFSET ?"
 		args = append(args, s.offset)
 	}
-	query := fmt.Sprintf("SELECT %s FROM `%s`%s%s%s%s%s%s%s%s",
+	query := fmt.Sprintf("SELECT %s FROM `%s`%s%s%s%s%s%s%s",
 		fields,
 		s.tableName,
 		joins,
-		paddingwhere,
-		strings.Join(wheres, " AND "),
+		where,
 		groupby,
 		having,
 		orderby,

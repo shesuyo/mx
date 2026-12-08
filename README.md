@@ -185,6 +185,18 @@ rows := t.
 	RowsMap()
 ```
 
+多个 `Where`、`In`、`MustIn`、`NotIn` 等条件组合时，mx 给每个条件加括号，再用 `AND` 连接。
+
+```go
+// WHERE (name = ? OR phone = ?) AND (cid IN (?,?))
+rows := db.Table("user").
+	Where("name = ? OR phone = ?", key, key).
+	In("cid", 7, 9).
+	RowsMap()
+```
+
+
+
 `In` 和 `MustIn` 的区别很重要：
 
 ```go

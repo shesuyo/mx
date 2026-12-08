@@ -202,7 +202,7 @@ func TestTransactionMixedTableAndSQL(t *testing.T) {
 		"UPDATE `user` SET  `name` = ?  WHERE `code` = ?  LIMIT 1", "DELETE FROM `user` WHERE  `id` = ?",
 		"INSERT INTO `user` (`name`) VALUES (?) ON DUPLICATE KEY UPDATE `name` = ?",
 		"UPDATE audit SET id = ?", "SELECT visible",
-		"SELECT `user`.`id` FROM `user` WHERE cid = ? AND user.id = ? ORDER BY id DESC LIMIT ?",
+		"SELECT `user`.`id` FROM `user` WHERE (cid = ?) AND (user.id = ?) ORDER BY id DESC LIMIT ?",
 		baseSQL, baseSQL, baseSQL, "COMMIT", baseSQL,
 	}
 	if len(d.calls) != len(want) || len(logs.queries) != len(want)-2 {

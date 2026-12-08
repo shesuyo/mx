@@ -48,7 +48,7 @@ func TestSearchParseBuildsExpectedSQL(t *testing.T) {
 		Offset(20).
 		Parse()
 
-	wantQuery := "SELECT `user`.`id`,`user`.`name` FROM `user` WHERE age > ? AND id IN (?,?) ORDER BY age DESC LIMIT ? OFFSET ?"
+	wantQuery := "SELECT `user`.`id`,`user`.`name` FROM `user` WHERE (age > ?) AND (id IN (?,?)) ORDER BY age DESC LIMIT ? OFFSET ?"
 	wantArgs := []any{18, 1, 2, 10, 20}
 	if query != wantQuery {
 		t.Fatalf("Parse query = %q, want %q", query, wantQuery)
@@ -57,6 +57,29 @@ func TestSearchParseBuildsExpectedSQL(t *testing.T) {
 		t.Fatalf("Parse args = %#v, want %#v", args, wantArgs)
 	}
 
+}
+
+func TestSearchParseGroupsConditions(t *testing.T) {
+	table := newUnitTable("user", "id", "cid", "name", "phone")
+	lookup := table.Where("name = ? OR phone = ?", "alice", "123")
+	assertParsed(t, lookup.In("cid", 7, 9),
+		"SELECT * FROM `user` WHERE (name = ? OR phone = ?) AND (cid IN (?,?))",
+		[]any{"alice", "123", 7, 9})
+	assertParsed(t, table.MustIn("cid", 7, 9).Where("name = ? OR phone = ?", "alice", "123"),
+		"SELECT * FROM `user` WHERE (cid IN (?,?)) AND (name = ? OR phone = ?)",
+		[]any{7, 9, "alice", "123"})
+
+	grouped := lookup.Where("(cid = ?)", 7).Group("cid").
+		Having("COUNT(*) > ? OR MAX(id) > ?", 2, 30).
+		Having("MIN(id) > ?", 5).Page(10, 2)
+	assertParsed(t, grouped,
+		"SELECT * FROM `user` WHERE (name = ? OR phone = ?) AND ((cid = ?)) GROUP BY cid HAVING (COUNT(*) > ? OR MAX(id) > ?) AND (MIN(id) > ?) LIMIT ? OFFSET ?",
+		[]any{"alice", "123", 7, 2, 30, 5, 10, 10})
+
+	assertParsed(t, lookup.In("cid", []int{}),
+		"SELECT * FROM `user` WHERE name = ? OR phone = ?", []any{"alice", "123"})
+	assertParsed(t, table.Where("cid = ? ORDER BY id DESC LIMIT 1", 7),
+		"SELECT * FROM `user` WHERE cid = ? ORDER BY id DESC LIMIT 1", []any{7})
 }
 
 func TestSearchParseDoesNotFilterIsDeleted(t *testing.T) {
@@ -291,8 +314,8 @@ func TestTableCloneDeepCopiesSearchSlices(t *testing.T) {
 	first := base.Where("name = ?", "alice")
 	second := base.Where("age > ?", 18)
 
-	assertParsed(t, first, "SELECT * FROM `user` WHERE id > ? AND name = ?", []any{0, "alice"})
-	assertParsed(t, second, "SELECT * FROM `user` WHERE id > ? AND age > ?", []any{0, 18})
+	assertParsed(t, first, "SELECT * FROM `user` WHERE (id > ?) AND (name = ?)", []any{0, "alice"})
+	assertParsed(t, second, "SELECT * FROM `user` WHERE (id > ?) AND (age > ?)", []any{0, 18})
 	assertParsed(t, base, "SELECT * FROM `user` WHERE id > ?", []any{0})
 }
 
@@ -456,7 +479,7 @@ func TestTableWhereHelpersBuildExpectedSQL(t *testing.T) {
 		{
 			name:      "WhereTime day and time",
 			table:     table.WhereTime("created_at", Time{Day: "2026-05-13", Stime: "08:00", Etime: "10:00"}),
-			wantQuery: "SELECT * FROM `user` WHERE created_at >= ? AND created_at <= ? AND DATE_FORMAT(created_at,'%H:%i') >= ? AND DATE_FORMAT(created_at,'%H:%i') <= ?",
+			wantQuery: "SELECT * FROM `user` WHERE (created_at >= ? AND created_at <= ?) AND (DATE_FORMAT(created_at,'%H:%i') >= ? AND DATE_FORMAT(created_at,'%H:%i') <= ?)",
 			wantArgs:  []any{"2026-05-13 00:00:00", "2026-05-13 23:59:59", "08:00", "10:00"},
 		},
 		{
