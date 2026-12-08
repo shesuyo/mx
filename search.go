@@ -307,9 +307,22 @@ func (s *Search) parse(columns func(string) Columns) (string, []any) {
 	if len(fieldList) == 0 {
 		fields = "*"
 	} else {
+		// 同一次解析只补查一次主表字段
+		var cols Columns
+		loaded := false
+		mainColumns := func() Columns {
+			if !loaded {
+				if columns == nil {
+					columns = s.table.getColumns
+				}
+				cols = columns(s.tableName)
+				loaded = true
+			}
+			return cols
+		}
 		for i := range fieldList {
 			var tableName string
-			fieldList[i], tableName, _ = s.warpField(fieldList[i], columns)
+			fieldList[i], tableName, _ = s.warpField(fieldList[i], mainColumns)
 			if tableName != s.tableName {
 				if !s.joinConditions.HaveTable(tableName) {
 					s.Joins(tableName)
@@ -353,7 +366,7 @@ func (s *Search) parse(columns func(string) Columns) (string, []any) {
 
 // warpField 给能识别的字段加上反引号，并返回表名和字段名。
 // 例如 DISTINCT user.id AS uid，只处理其中的 user.id。
-func (s *Search) warpField(field string, columns func(string) Columns) (warpStr string, tablename string, fieldname string) {
+func (s *Search) warpField(field string, columns func() Columns) (warpStr string, tablename string, fieldname string) {
 	if strings.Contains(field, " ") {
 		if strings.Contains(field, "AS") {
 			sp := strings.Split(field, " ")
@@ -376,7 +389,7 @@ func (s *Search) warpField(field string, columns func(string) Columns) (warpStr 
 }
 
 // warpFieldSingle 给能识别的字段加上表名和反引号。COUNT(*) 这类表达式按原样使用。
-func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (warpStr string, tablename string, fieldname string) {
+func (s *Search) warpFieldSingle(field string, columns func() Columns) (warpStr string, tablename string, fieldname string) {
 	if strings.Contains(field, ".") {
 		sp := strings.Split(field, ".")
 		tablename = sp[0]
@@ -413,10 +426,7 @@ func (s *Search) warpFieldSingle(field string, columns func(string) Columns) (wa
 		tablename = s.tableName
 		fieldname = field
 		warpStr = field
-		if columns == nil {
-			columns = s.table.getColumns
-		}
-		if columns(tablename).HaveColumn(field) {
+		if columns().HaveColumn(field) {
 			warpStr = "`" + tablename + "`.`" + field + "`"
 		}
 	}

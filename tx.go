@@ -106,21 +106,21 @@ func (t *TxTable) rows() *SQLRowsV2 {
 		return &SQLRowsV2{}
 	}
 	// 先从缓存取表的字段信息。MySQL 表没有缓存时，用 tx 查字段，结果只在这次查询中使用。
-	var cols Columns
 	var err error
 	search := *t.table.Search
 	query, args := search.parse(func(name string) Columns {
-		if cols == nil && err == nil {
-			var ok bool
-			if cols, ok = t.table.cachedColumns(name); !ok && (t.table.Driver == "" || t.table.Driver == "mysql") {
-				var rows RowsMap
-				rows, err = t.tx.Query(columnsQuery, name).RowsMap()
-				if err == nil {
-					cols = columnsFromRows(rows)
-				}
-			}
+		if cols, ok := t.table.cachedColumns(name); ok {
+			return cols
 		}
-		return cols
+		if t.table.Schema == "" || (t.table.Driver != "" && t.table.Driver != "mysql") {
+			return nil
+		}
+		var rows RowsMap
+		rows, err = t.tx.Query(columnsQuery, t.table.Schema, name).RowsMap()
+		if err != nil {
+			return nil
+		}
+		return columnsFromRows(rows)
 	})
 	if err != nil {
 		return &SQLRowsV2{err: err}

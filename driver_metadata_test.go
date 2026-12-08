@@ -625,6 +625,52 @@ func TestDataBaseConnectionBranches(t *testing.T) {
 	}
 }
 
+func TestColumnCacheScopedToSchema(t *testing.T) {
+	calls := 0
+	newDB := func(schema string) *DataBase {
+		db := newTestDBV2(t, func(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+			calls++
+			if !strings.HasSuffix(query, "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?") ||
+				len(args) != 2 || args[0].Value != schema || args[1].Value != "orders" {
+				t.Fatalf("字段查询未按库名和表名限定范围，SQL %q，参数 %v", query, args)
+			}
+			columns := []string{"TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE"}
+			if schema == "empty_db" {
+				return crudRowsFromValues(columns, nil), nil
+			}
+			return crudRowsFor(columns, []driver.Value{schema, "orders", schema + "_id", "int"}), nil
+		})
+		db.Schema = schema
+		db.Driver = "mysql"
+		return db
+	}
+
+	for _, schema := range []string{"sales", "archive"} {
+		calls = 0
+		db := newDB(schema)
+		cols := db.WithContext(t.Context()).getColumns("orders")
+		name := schema + "_id"
+		want := Column{Schema: schema, Table: "orders", Name: name, DataType: "int"}
+		if len(cols) != 1 || cols[name] != want || db.getColumns("orders")[name] != want || calls != 1 {
+			t.Fatalf("同名表字段缓存有误，库名 %q，字段 %v，查询 %d 次", schema, cols, calls)
+		}
+	}
+	calls = 0
+	db := newDB("empty_db")
+	query := db.Table("orders").Fields("id", "name")
+	for i := 1; i <= 2; i++ {
+		assertParsed(t, query, "SELECT id,name FROM `orders`", nil)
+		if db.HaveTable("orders") || calls != i {
+			t.Fatalf("空结果应仅在本次解析中复用，第 %d 次解析后累计查询 %d 次", i, calls)
+		}
+	}
+	calls = 0
+	db = newDB("")
+	if cols := db.getColumns("orders"); len(cols) != 0 || db.HaveTable("orders") || calls != 0 {
+		t.Fatalf("未选择数据库时不应补查或缓存字段，字段 %v，累计查询 %d 次", cols, calls)
+	}
+}
+
 func TestDatabaseMetadataAndInitErrorBranches(t *testing.T) {
 	raw, err := sql.Open(miniDBDriverName, "")
 	if err != nil {
@@ -640,7 +686,7 @@ func TestDatabaseMetadataAndInitErrorBranches(t *testing.T) {
 	}
 
 	// 未命中缓存时，getColumns 会查询 information_schema 并写回缓存。
-	db := &DataBase{db: raw, tableColumns: map[string]Columns{}, mm: new(sync.RWMutex)}
+	db := &DataBase{db: raw, Schema: "unit_schema", tableColumns: map[string]Columns{}, mm: new(sync.RWMutex)}
 	cols := db.getColumns("user")
 	if !cols.HaveColumn("id") || !cols.HaveColumn("name") {
 		t.Fatalf("getColumns uncached = %#v", cols)

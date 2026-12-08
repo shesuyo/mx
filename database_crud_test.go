@@ -557,7 +557,7 @@ func TestDebugExplicitContextIncludesColumnLookup(t *testing.T) {
 		}
 	})
 	query := "SELECT `uncached`.`id` FROM `uncached`"
-	checkDebugSQL(t, output, GetFullSQL(columnsQuery, "uncached"), query, query+" WHERE uncached.id = 3")
+	checkDebugSQL(t, output, GetFullSQL(columnsQuery, db.Schema, "uncached"), query, query+" WHERE uncached.id = 3")
 	if len(driver.calls) != 4 || driver.calls[0].ctx != ctx || driver.calls[1].ctx != ctx || driver.calls[2].ctx != ctx || driver.calls[3].ctx != t.Context() {
 		t.Fatalf("字段查询及业务查询的上下文或输出不符，SQL %q，调用 %v", output, driver.calls)
 	}

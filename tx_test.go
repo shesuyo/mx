@@ -44,8 +44,9 @@ func txTestDatabase(t *testing.T) (*DataBase, *txTestDriver) {
 	raw := sql.OpenDB(d)
 	t.Cleanup(func() { _ = raw.Close() })
 	return &DataBase{
-		db: raw,
-		mm: new(sync.RWMutex),
+		db:     raw,
+		Schema: "unit_schema",
+		mm:     new(sync.RWMutex),
 		tableColumns: map[string]Columns{
 			"user": {"id": {Name: "id"}, "name": {Name: "name"}},
 		},
@@ -440,6 +441,7 @@ func TestTransactionColumnCacheMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(d.calls) != 4 || d.calls[1].query != columnsQuery || !d.calls[1].inTx || d.calls[1].ctx != ctx ||
+		len(d.calls[1].args) != 2 || d.calls[1].args[0].Value != db.Schema || d.calls[1].args[1].Value != "uncached" ||
 		d.calls[2].query != "SELECT `uncached`.`id`,`uncached`.`id` FROM `uncached`" || db.HaveTable("uncached") {
 		t.Fatalf("事务列信息查询 %v", d.calls)
 	}

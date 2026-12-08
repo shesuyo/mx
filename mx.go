@@ -155,25 +155,15 @@ func NewDataBase(dataSourceName string, confs ...Config) (*DataBase, error) {
 	}
 
 	mx.Schema = mx.Query("SELECT DATABASE()").String()
-	if mx.Schema == "" && !conf.IgnoreNoDatabaseWarning {
-		log.Println("MX WARNING: 这是一个没有选择数据库的链接。")
-	}
-	tables := mx.Query("SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,COLUMN_COMMENT,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE FROM information_schema.`COLUMNS` WHERE TABLE_SCHEMA = ?", mx.Schema).RowsMap().MapIndexs("TABLE_NAME")
-
-	for tableName, cols := range tables {
-		cm := make(map[string]Column)
-		for _, v := range cols {
-			cm[v["COLUMN_NAME"]] = Column{
-				Schema:     v["TABLE_SCHEMA"],
-				Table:      v["TABLE_NAME"],
-				Name:       v["COLUMN_NAME"],
-				Comment:    v["COLUMN_COMMENT"],
-				ColumnType: v["COLUMN_TYPE"],
-				DataType:   v["DATA_TYPE"],
-				IsNullAble: v["IS_NULLABLE"] == "YES",
-			}
+	if mx.Schema == "" {
+		if !conf.IgnoreNoDatabaseWarning {
+			log.Println("MX WARNING: 这是一个没有选择数据库的链接。")
 		}
-		mx.tableColumns[tableName] = cm
+		return mx, nil
+	}
+	tables := mx.Query(schemaColumnsQuery, mx.Schema).RowsMap().MapIndexs("TABLE_NAME")
+	for tableName, cols := range tables {
+		mx.tableColumns[tableName] = columnsFromRows(cols)
 	}
 	return mx, nil
 }
@@ -223,9 +213,12 @@ func (db *DataBase) getColumnsContext(ctx context.Context, tableName string) Col
 	if names, ok := db.cachedColumns(tableName); ok {
 		return names
 	}
-	rows, err := db.QueryContext(ctx, columnsQuery, tableName).RowsMap()
-	if err != nil {
-		return nil // 请求取消或查询失败时，让下一次查询仍能加载字段
+	if db.Schema == "" {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, columnsQuery, db.Schema, tableName).RowsMap()
+	if err != nil || len(rows) == 0 {
+		return nil // 查不到字段时不写入缓存，避免 HaveTable 误判表已存在。
 	}
 	cols := columnsFromRows(rows)
 	db.mm.Lock()
@@ -237,8 +230,9 @@ func (db *DataBase) getColumnsContext(ctx context.Context, tableName string) Col
 	return cols
 }
 
-// columnsQuery 按表名查字段名、类型、注释，以及是否允许 NULL。
-const columnsQuery = "SELECT COLUMN_NAME,COLUMN_COMMENT,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE FROM information_schema.`COLUMNS` WHERE table_name= ? "
+// 初始化和按表补查都限定当前数据库，避免混入其他库的同名表字段。
+const schemaColumnsQuery = "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,COLUMN_COMMENT,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE FROM information_schema.`COLUMNS` WHERE TABLE_SCHEMA = ?"
+const columnsQuery = schemaColumnsQuery + " AND TABLE_NAME = ?"
 
 func (db *DataBase) cachedColumns(tableName string) (Columns, bool) {
 	db.mm.RLock()
@@ -248,9 +242,11 @@ func (db *DataBase) cachedColumns(tableName string) (Columns, bool) {
 }
 
 func columnsFromRows(rows RowsMap) Columns {
-	cols := make(map[string]Column)
+	cols := make(Columns, len(rows))
 	for _, v := range rows {
 		cols[v["COLUMN_NAME"]] = Column{
+			Schema:     v["TABLE_SCHEMA"],
+			Table:      v["TABLE_NAME"],
 			Name:       v["COLUMN_NAME"],
 			Comment:    v["COLUMN_COMMENT"],
 			ColumnType: v["COLUMN_TYPE"],
@@ -263,7 +259,7 @@ func columnsFromRows(rows RowsMap) Columns {
 
 // Table 返回一个Table
 func (db *DataBase) Table(tableName string) *Table {
-	if !db.HaveTable(tableName) && db.Driver == "" {
+	if db.Driver == "" && db.Schema != "" && !db.HaveTable(tableName) {
 		count := db.Query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?", db.Schema, tableName).Int()
 		if count > 0 {
 			log.Printf("MX WARNING:%s表%s缓存不存在。", db.Schema, tableName)
