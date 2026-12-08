@@ -6,55 +6,75 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
 var (
-	testDSN   = os.Getenv("MX_DSN")
-	testDBErr error
-	db        *DataBase
-	UserTable *Table
+	fixtureOnce sync.Once
+	testDBErr   error
+	UserTable   *Table
 )
 
-func init() {
-	if mode := os.Getenv("MX_MYSQL_BENCH"); mode == "1" || mode == "generated" || os.Getenv("MX_MYSQL_TYPES") == "1" {
-		return
+func integrationEnabled() bool {
+	mode := os.Getenv("MX_MYSQL_BENCH")
+	return os.Getenv("MX_INTEGRATION") == "1" && mode != "1" && mode != "generated" && os.Getenv("MX_MYSQL_TYPES") != "1"
+}
+
+func requireIntegrationDSN(tb testing.TB) string {
+	tb.Helper()
+	if !integrationEnabled() {
+		tb.Skip("未启用集成测试，或正在运行只读基准、字段类型测试")
 	}
-	if testDSN == "" || os.Getenv("MX_INTEGRATION") != "1" {
-		return
+	dsn := os.Getenv("MX_DSN")
+	if dsn == "" {
+		tb.Fatal("集成测试需要设置 MX_DSN")
 	}
-	db, testDBErr = NewDataBase(testDSN)
-	if testDBErr != nil {
-		return
+	return dsn
+}
+
+func checkIntegrationFixtureReset() error {
+	if !integrationEnabled() || os.Getenv("MX_FIXTURE_RESET") != "1" {
+		return errors.New("拒绝重建集成测试表。仅在确认 MX_DSN 指向可清空的专用测试库后设置 MX_INTEGRATION=1 和 MX_FIXTURE_RESET=1")
 	}
-	if testDBErr = prepareIntegrationFixture(db); testDBErr != nil {
-		return
+	return nil
+}
+
+func setupIntegrationUserTable(dsn string) (*Table, error) {
+	if err := checkIntegrationFixtureReset(); err != nil {
+		return nil, err
 	}
-	if err := db.DB().Close(); err != nil {
-		testDBErr = err
-		return
+	db, err := NewDataBase(dsn)
+	if err != nil {
+		return nil, err
 	}
-	db, testDBErr = NewDataBase(testDSN)
-	if testDBErr != nil {
-		return
+	setupErr := prepareIntegrationFixture(db)
+	if err := errors.Join(setupErr, db.DB().Close()); err != nil {
+		return nil, err
 	}
-	UserTable = db.Table("user")
+	// 重建后重新加载表结构。
+	db, err = NewDataBase(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if !db.HaveTable("user") {
+		_ = db.DB().Close()
+		return nil, errors.New("重建后未读取到 user 表结构")
+	}
+	return db.Table("user"), nil
 }
 
 func requireIntegrationUserTable(tb testing.TB) *Table {
 	tb.Helper()
-	if os.Getenv("MX_INTEGRATION") != "1" {
-		tb.Skip("set MX_INTEGRATION=1 and MX_DSN to run database integration tests")
-	}
-	if testDSN == "" {
-		tb.Skip("MX_DSN is not set")
-	}
+	dsn := requireIntegrationDSN(tb)
+	// 只有实际运行依赖这些表的用例时才重建，同一测试进程只执行一次。
+	fixtureOnce.Do(func() {
+		UserTable, testDBErr = setupIntegrationUserTable(dsn)
+	})
 	if testDBErr != nil {
-		tb.Skipf("database integration test setup failed: %v", testDBErr)
-	}
-	if UserTable == nil {
-		tb.Skip("user table is not available")
+		tb.Fatalf("集成测试初始化失败：%v", testDBErr)
 	}
 	return UserTable
 }
@@ -69,7 +89,7 @@ func requireUserColumns(tb testing.TB, columns ...string) *Table {
 		}
 	}
 	if len(missing) > 0 {
-		tb.Skipf("user table is missing test fixture columns: %v", missing)
+		tb.Fatalf("集成测试 user 表缺少字段 %v", missing)
 	}
 	return table
 }
@@ -78,23 +98,16 @@ func requireUserColumns(tb testing.TB, columns ...string) *Table {
 var integrationFixtureSQL string
 
 func prepareIntegrationFixture(db *DataBase) error {
-	if db == nil || db.DB() == nil {
-		return fmt.Errorf("integration fixture database is nil")
+	if err := checkIntegrationFixtureReset(); err != nil {
+		return err
 	}
-	if !allowIntegrationFixtureReset(db.Schema) {
-		return fmt.Errorf("refuse to reset schema %q; use a test database or set MX_FIXTURE_RESET=1", db.Schema)
+	if db == nil || db.DB() == nil || db.Schema == "" {
+		return errors.New("未确认集成测试目标数据库，拒绝重建表")
 	}
-
-	if _, err := db.DB().Exec("SET FOREIGN_KEY_CHECKS = 0"); err != nil {
-		return fmt.Errorf("disable foreign key checks: %w", err)
-	}
-	defer func() {
-		_, _ = db.DB().Exec("SET FOREIGN_KEY_CHECKS = 1")
-	}()
 
 	for _, query := range splitFixtureSQL(integrationFixtureSQL) {
 		if _, err := db.DB().Exec(query); err != nil {
-			return fmt.Errorf("prepare integration fixture: %w; sql: %s", err, query)
+			return fmt.Errorf("重建集成测试表失败：%w，SQL：%s", err, query)
 		}
 	}
 	return nil
@@ -112,11 +125,54 @@ func splitFixtureSQL(sql string) []string {
 	return statements
 }
 
-func allowIntegrationFixtureReset(schema string) bool {
-	if os.Getenv("MX_FIXTURE_RESET") == "1" {
-		return true
+func TestIntegrationFixtureResetGuard(t *testing.T) {
+	for _, tt := range []struct {
+		name, schema, integration, reset, bench, types string
+	}{
+		{"未授权测试库", "mx_test", "1", "", "", ""},
+		{"库名包含test", "contest", "1", "0", "", ""},
+		{"非精确开关", "mx_test", "1", "true", "", ""},
+		{"未开启集成测试", "mx_test", "", "1", "", ""},
+		{"未选择数据库", "", "1", "1", "", ""},
+		{"只读基准", "mx_test", "1", "1", "1", ""},
+		{"生成数据基准", "mx_test", "1", "1", "generated", ""},
+		{"字段类型测试", "mx_test", "1", "1", "", "1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("MX_INTEGRATION", tt.integration)
+			t.Setenv("MX_FIXTURE_RESET", tt.reset)
+			t.Setenv("MX_MYSQL_BENCH", tt.bench)
+			t.Setenv("MX_MYSQL_TYPES", tt.types)
+			db := resetCRUDStubDB(t)
+			db.Schema = tt.schema
+			if err := prepareIntegrationFixture(db); err == nil {
+				t.Fatal("应拒绝重建测试表")
+			}
+			if len(crudQueries) != 0 || len(crudExecs) != 0 {
+				t.Fatalf("拒绝重建时执行了 SQL %v %v", crudQueries, crudExecs)
+			}
+		})
 	}
-	return strings.Contains(strings.ToLower(schema), "test")
+}
+
+func TestIntegrationFixtureExplicitReset(t *testing.T) {
+	t.Setenv("MX_INTEGRATION", "1")
+	t.Setenv("MX_FIXTURE_RESET", "1")
+	t.Setenv("MX_MYSQL_BENCH", "")
+	t.Setenv("MX_MYSQL_TYPES", "")
+	db := resetCRUDStubDB(t)
+	if err := prepareIntegrationFixture(db); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(crudExecs, splitFixtureSQL(integrationFixtureSQL)) {
+		t.Fatalf("重建语句与测试脚本不一致 %v", crudExecs)
+	}
+
+	crudExecs = nil
+	crudExecErr = errors.New("模拟执行失败")
+	if err := prepareIntegrationFixture(db); !errors.Is(err, crudExecErr) || len(crudExecs) != 1 {
+		t.Fatalf("重建失败后应立即停止并返回原错误，执行次数 %d，错误 %v", len(crudExecs), err)
+	}
 }
 
 func TestQuery1(t *testing.T) {
@@ -345,7 +401,7 @@ func TestMustIn(t *testing.T) {
 func TestJoins(t *testing.T) {
 	requireUserColumns(t, "id", "name")
 	if !UserTable.HaveTable("weapon") {
-		t.Skip("weapon table is not available")
+		t.Fatal("缺少集成测试关联表")
 	}
 	// 假设有 weapon 表
 	users := UserTable.Joins("weapon").Fields("user.id", "user.name", "weapon.name AS weapon_name").Limit(5).RowsMap()
@@ -408,7 +464,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestMySQLTableUpsert(t *testing.T) {
-	requireIntegrationUserTable(t)
+	testDSN := requireIntegrationDSN(t)
 	// 独立连接池始终使用同一连接，关闭时自动释放临时表。
 	database, err := NewDataBase(testDSN, Config{MaxIdleConns: 1, MaxOpenConns: 1})
 	if err != nil {
@@ -454,7 +510,7 @@ func TestMySQLTableUpsert(t *testing.T) {
 }
 
 func TestMySQLTransaction(t *testing.T) {
-	requireIntegrationUserTable(t)
+	testDSN := requireIntegrationDSN(t)
 	// MySQL 临时表只有创建它的连接能看到。测试只开一条连接，建表、执行事务和检查结果都用它。
 	database, err := NewDataBase(testDSN, Config{MaxIdleConns: 1, MaxOpenConns: 1})
 	if err != nil {
@@ -578,8 +634,7 @@ func TestUpdate(t *testing.T) {
 	}
 	id, err := UserTable.Create(data)
 	if err != nil {
-		t.Skipf("Skip test, cannot create test user: %v", err)
-		return
+		t.Fatalf("创建测试用户失败：%v", err)
 	}
 
 	// 更新用户
@@ -610,8 +665,7 @@ func TestDelete(t *testing.T) {
 	}
 	id, err := UserTable.Create(data)
 	if err != nil {
-		t.Skipf("Skip test, cannot create test user: %v", err)
-		return
+		t.Fatalf("创建测试用户失败：%v", err)
 	}
 
 	// 删除用户
@@ -723,8 +777,7 @@ func TestSaveUpdate(t *testing.T) {
 		UID:  9995,
 	}
 	if _, err := UserTable.Save(&user); err != nil {
-		t.Skipf("Skip test, cannot create test user: %v", err)
-		return
+		t.Fatalf("创建测试用户失败：%v", err)
 	}
 
 	// 更新用户
