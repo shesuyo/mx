@@ -162,12 +162,16 @@ func (t *Table) Save(obj any, args ...any) (rsp *SaveResp, err error) {
 		if err := callModelHook(v, before); err != nil {
 			return rsp, err
 		}
-		m := structToMap(v, t)
+		omit := map[string]bool{}
 		for _, arg := range args {
 			fields, _ := arg.(OmitFields)
 			for _, field := range fields {
-				delete(m, field)
+				omit[field] = true
 			}
+		}
+		m, err := structToMap(v, t, omit)
+		if err != nil {
+			return rsp, err
 		}
 		if isCreate {
 			for k, v := range m {

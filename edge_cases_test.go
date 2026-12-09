@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
@@ -674,23 +675,59 @@ func TestExtraTableCreateOrUpdateReadAndDateBranches(t *testing.T) {
 	}
 }
 
-func TestExtraStructToMapJSONFailureAndPeriodBranches(t *testing.T) {
-	type badJSONStruct struct {
-		ID      int
-		Payload []func() `mx:"payload"`
+func TestStructWritesRejectInvalidJSON(t *testing.T) {
+	type Record struct {
+		ID   int
+		Name string
+		Data []any `mx:"payload"`
 	}
-	table := &Table{Columns: Columns{
-		"id":      {Name: "id"},
-		"payload": {Name: "payload"},
-	}}
-	record := badJSONStruct{ID: 10, Payload: []func(){func() {}}}
-
-	// 结构体字段 JSON 序列化失败时，structToMap 使用字符串 "null" 保持 SQL 参数可写。
-	got := structToMap(reflect.ValueOf(record), table)
-	if got["payload"] != "null" || got["id"] != 10 {
-		t.Fatalf("structToMap bad json = %#v", got)
+	db, d := txTestDatabase(t)
+	db.tableColumns["record"] = Columns{
+		"id":      {},
+		"name":    {},
+		"payload": {},
+	}
+	table := db.Table("record")
+	record := Record{Name: "alice", Data: []any{func() {}}}
+	check := func(err error) {
+		t.Helper()
+		var cause *json.UnsupportedTypeError
+		if !errors.As(err, &cause) || !strings.Contains(err.Error(), "record.payload") {
+			t.Fatalf("应返回表名、列名和原始 JSON 错误，实际为 %v", err)
+		}
+	}
+	_, err := db.Create(&record)
+	check(err)
+	_, err = table.Save(&record)
+	check(err)
+	record.ID = 10
+	check(db.Update(&record))
+	_, err = table.Save(&record)
+	check(err)
+	if len(d.calls) != 0 {
+		t.Fatalf("序列化失败时不应执行 SQL，实际调用 %v", d.calls)
 	}
 
+	if _, err := table.Save(&record, OmitFields{"payload"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.calls) != 1 || strings.Contains(d.calls[0].query, "payload") {
+		t.Fatalf("忽略的字段不应参与写入，实际调用 %v", d.calls)
+	}
+
+	// nil 切片可正常编码为 JSON null，后续遇到错误时停止逐条保存。
+	batch := []Record{{Name: "first"}, record, {Name: "last"}}
+	_, err = table.Save(&batch, OmitFields{"name"})
+	check(err)
+	if len(d.calls) != 2 || batch[0].ID == 0 || batch[2].ID != 0 {
+		t.Fatalf("批量保存应只写入第一条，实际调用 %v", d.calls)
+	}
+	if args := d.calls[1].args; len(args) != 1 || args[0].Value != "null" {
+		t.Fatalf("nil 切片应写入 JSON null，实际参数 %v", args)
+	}
+}
+
+func TestExtraPeriodBranches(t *testing.T) {
 	periodTests := []struct {
 		st     string
 		et     string

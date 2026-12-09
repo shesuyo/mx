@@ -263,7 +263,11 @@ func TestStructToMapUsesCurrentTableColumns(t *testing.T) {
 	}}
 	check := func(table *Table, key, value string) {
 		t.Helper()
-		if got := structToMap(v, table); len(got) != 1 || got[key] != value {
+		got, err := structToMap(v, table, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[key] != value {
 			t.Fatalf("structToMap() = %#v, want only %s=%q", got, key, value)
 		}
 	}
@@ -853,7 +857,10 @@ func TestGetTagsAndStructToMap(t *testing.T) {
 		t.Fatalf("getTags() = %#v, want %#v", gotTags, wantTags)
 	}
 
-	got := structToMap(v, table)
+	got, err := structToMap(v, table, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]any{
 		"name":     "alice",
 		"nickname": "ally",

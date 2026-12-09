@@ -386,7 +386,10 @@ func (db *DataBase) Create(obj any) (int, error) {
 		return 0, err
 	}
 	table := db.Table(tableName)
-	m := structToMap(v, table)
+	m, err := structToMap(v, table, nil)
+	if err != nil {
+		return 0, err
+	}
 	for k, v := range m {
 		if k == "id" && v == "" {
 			delete(m, "id")
@@ -494,9 +497,11 @@ func (db *DataBase) Update(obj any) error {
 	}
 	tableName := getStructDBName(v)
 	table := db.Table(tableName)
-	m := structToMap(v, table)
-	_, err := table.Update(m)
-
+	m, err := structToMap(v, table, nil)
+	if err != nil {
+		return err
+	}
+	_, err = table.Update(m)
 	if err != nil {
 		return err
 	}

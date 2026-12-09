@@ -180,14 +180,14 @@ func getTags(t reflect.Type) []string {
 }
 
 // structToMap 提取当前表可写入的结构体字段。
-func structToMap(v reflect.Value, table *Table) map[string]any {
+func structToMap(v reflect.Value, table *Table, omit map[string]bool) (map[string]any, error) {
 	v = reflect.Indirect(v)
 	tags := getTags(v.Type())
 	m := make(map[string]any, len(tags))
 
 	for i, name := range tags {
 		column, ok := table.Columns[name]
-		if name == "" || !ok {
+		if name == "" || !ok || omit[name] {
 			continue
 		}
 		refField := v.Field(i)
@@ -200,16 +200,15 @@ func structToMap(v reflect.Value, table *Table) map[string]any {
 		}
 		if refField.Kind() == reflect.Struct || refField.Kind() == reflect.Slice {
 			bs, err := json.Marshal(fieldVal)
-			if err == nil {
-				fieldVal = byteString(bs)
-			} else {
-				fieldVal = "null"
+			if err != nil {
+				return nil, fmt.Errorf("mx: %s.%s JSON 序列化失败: %w", table.Name(), name, err)
 			}
+			fieldVal = byteString(bs)
 		}
 		m[name] = fieldVal
 	}
 
-	return m
+	return m, nil
 }
 
 func isReflectZero(v reflect.Value) bool {
