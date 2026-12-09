@@ -103,7 +103,7 @@ func (t *TxTable) rows() *SQLRowsV2 {
 		return &SQLRowsV2{err: err}
 	}
 	if t.table.noNeedQuery {
-		return &SQLRowsV2{}
+		return &SQLRowsV2{err: t.table.err}
 	}
 	// 先从缓存取表的字段信息。MySQL 表没有缓存时，用 tx 查字段，结果只在这次查询中使用。
 	var err error

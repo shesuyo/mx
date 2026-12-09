@@ -246,87 +246,76 @@ func MapsToCRUDRows(m []map[string]string) RowsMap {
 	return rm
 }
 
-// WhereTimeParse 将时间段转换成对应SQL [)
+// WhereTimeParse 只返回 SQL 条件，时间无效时返回恒假条件。
 func WhereTimeParse(field, ts string, years, months, days int) string {
-	// (createdtime >= '2018-01-01 00:00:00' AND createdtime < '2018-01-02 00:00:00')
-	var a, b string
-	t, _ := timeParse(ts)
-	a = t.Format("2006-01-02 15:04:05")
-	b = t.AddDate(years, months, days).Format("2006-01-02 15:04:05")
-	return fmt.Sprintf("(%s >= '%s' AND %s < '%s')", field, a, field, b)
+	query, err := timeCondition(field, ts, years, months, days)
+	if err != nil {
+		return "1 = 0"
+	}
+	return query
 }
 
-const (
-	timeFormat = "2006-01-02 15:04:05"
+func timeCondition(field, ts string, years, months, days int) (string, error) {
+	t, err := timeParse(ts)
+	if err != nil {
+		return "", err
+	}
+	a := t.Format(timeFormat)
+	b := t.AddDate(years, months, days).Format(timeFormat)
+	return fmt.Sprintf("(%s >= '%s' AND %s < '%s')", field, a, field, b), nil
+}
 
-	stPadding = "2000-01-01 00:00:00"
-)
+const timeFormat = "2006-01-02 15:04:05"
 
 var (
-	errPeriodParse = errors.New("period parse err")
+	errPeriodParse = errors.New("时间格式错误")
 
 	reflectTimeType        = reflect.TypeFor[time.Time]()
 	reflectSQLNullTimeType = reflect.TypeFor[sql.NullTime]()
 )
 
-// timeParse time parse from string
+// 只接受精确到年、月、日、时、分或秒的完整格式。
 func timeParse(ts string) (time.Time, error) {
-	format := timeFormat[:len(ts)]
-	t, err := time.ParseInLocation(format, ts, time.Local)
-	return t, err
+	switch len(ts) {
+	case 4, 7, 10, 13, 16, 19:
+		return time.ParseInLocation(timeFormat[:len(ts)], ts, time.Local)
+	default:
+		return time.Time{}, fmt.Errorf("%w，需精确到年、月、日、时、分或秒", errPeriodParse)
+	}
 }
 
 func periodParse(st, et string) (string, string, error) {
-	stl := len(st)
-	etl := len(et)
-	if stl == 0 {
-		return "", "", errPeriodParse
+	start, err := timeParse(st)
+	if err != nil {
+		return "", "", fmt.Errorf("起始时间解析失败：%w", err)
 	}
-	sp := st + stPadding[stl:]
-	var ep string
-	spt, _ := timeParse(sp)
-	if etl == 0 {
-		bt := spt
-		switch stl {
-		case 4:
-			ep = bt.AddDate(1, 0, 0).Format(timeFormat)
-		case 7:
-			ep = bt.AddDate(0, 1, 0).Format(timeFormat)
-		case 10:
-			ep = bt.AddDate(0, 0, 1).Format(timeFormat)
-		case 13:
-			ep = bt.Add(1 * time.Hour).Format(timeFormat)
-		case 16:
-			ep = bt.Add(1 * time.Minute).Format(timeFormat)
-		case 19:
-			ep = bt.Add(1 * time.Second).Format(timeFormat)
-		default:
-			return "", "", errPeriodParse
+	end := start
+	if et != "" {
+		end, err = timeParse(et)
+		if err != nil {
+			return "", "", fmt.Errorf("结束时间解析失败：%w", err)
 		}
-	} else {
-		if stl != etl {
-			return "", "", errPeriodParse
-		}
-		ept, _ := timeParse(et)
-		bt := ept
-		switch stl {
-		case 4:
-			ep = bt.AddDate(1, 0, 0).Format(timeFormat)
-		case 7:
-			ep = bt.AddDate(0, 1, 0).Format(timeFormat)
-		case 10:
-			ep = bt.AddDate(0, 0, 1).Format(timeFormat)
-		case 13:
-			ep = bt.Add(1 * time.Hour).Format(timeFormat)
-		case 16:
-			ep = bt.Add(1 * time.Minute).Format(timeFormat)
-		case 19:
-			ep = bt.Add(1 * time.Second).Format(timeFormat)
-		default:
-			return "", "", errPeriodParse
+		if len(st) != len(et) {
+			return "", "", fmt.Errorf("%w，起止时间精度不一致", errPeriodParse)
 		}
 	}
-	return sp, ep, nil
+
+	// 将结束时间推进一个输入单位，作为不包含的上界。
+	switch len(st) {
+	case 4:
+		end = end.AddDate(1, 0, 0)
+	case 7:
+		end = end.AddDate(0, 1, 0)
+	case 10:
+		end = end.AddDate(0, 0, 1)
+	case 13:
+		end = end.Add(time.Hour)
+	case 16:
+		end = end.Add(time.Minute)
+	case 19:
+		end = end.Add(time.Second)
+	}
+	return start.Format(timeFormat), end.Format(timeFormat), nil
 }
 
 // byteString 通过复用 b 的底层数组避免分配。

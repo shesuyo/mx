@@ -160,6 +160,9 @@ func TestSearchMustInShortCircuitsEmptyArgs(t *testing.T) {
 			if !got.noNeedQuery {
 				t.Fatal("MustIn should mark empty inputs as noNeedQuery")
 			}
+			if err := got.Err(); err != nil {
+				t.Fatalf("空 MustIn 不应产生构造错误 %v", err)
+			}
 			if rows := got.RowsMap(); len(rows) != 0 {
 				t.Fatalf("RowsMap length = %d, want 0", len(rows))
 			}
@@ -447,6 +450,120 @@ func TestSearchExplicitJoinTableNameAndFieldWrapping(t *testing.T) {
 	)
 }
 
+func TestInvalidTimeFilters(t *testing.T) {
+	db, driver := txTestDatabase(t)
+	base := db.Table("user").Where("cid = ?", 7)
+	const long = "2026-12-08T12:00:00Z"
+	for _, query := range []*Table{
+		base.WhereDay("ctime", ""),
+		base.WhereMonth("ctime", "2026-13"),
+		base.WhereDay("ctime", long),
+		base.WhereMonth("ctime", long),
+		base.WherePeriod("ctime", long, ""),
+		base.WherePeriod("ctime", "2026-12", long),
+		base.WherePeriod("ctime", "2026-02-01", "2026-02-30"),
+		base.WherePeriod("ctime", "2026", "2026-12"),
+	} {
+		query = query.WhereID(1)
+		want := query.Err()
+		if !query.noNeedQuery || !errors.Is(want, ErrArgs) || !strings.Contains(want.Error(), "ctime") {
+			t.Fatalf("无效时间应跳过查询并报告字段名和参数错误，实际 %v", want)
+		}
+		assertParsed(t, query, "", nil)
+		if query.Count() != 0 || len(query.RowMap()) != 0 || len(query.RowsMap()) != 0 {
+			t.Fatal("旧接口应返回空结果")
+		}
+		if row, err := query.RowMapE(); err != want || row != nil {
+			t.Fatalf("RowMapE 返回 %v，错误 %v", row, err)
+		}
+		if rows, err := query.RowsMapE(); err != want || rows != nil {
+			t.Fatalf("RowsMapE 返回 %v，错误 %v", rows, err)
+		}
+		dst := []User{{ID: 7}}
+		for _, err := range []error{query.Struct(&dst), query.StructContext(t.Context(), &dst), query.ToStruct(&dst), query.Finds(&dst)} {
+			if err != want || len(dst) != 1 || dst[0].ID != 7 {
+				t.Fatalf("结构体查询应保留目标并返回构造错误，实际 %v，%v", dst, err)
+			}
+		}
+	}
+	if len(driver.calls) != 0 {
+		t.Fatalf("无效时间不应执行 SQL，实际调用 %v", driver.calls)
+	}
+	empty := base.WherePeriod("ctime", "", "")
+	if err := empty.Err(); err != nil {
+		t.Fatalf("空时间范围不应报错 %v", err)
+	}
+	assertParsed(t, empty, "SELECT * FROM `user` WHERE cid = ?", []any{7})
+}
+
+func TestTimeFilterErrorDetails(t *testing.T) {
+	table := newUnitTable("orders", "ctime", "utime")
+	for _, tt := range []struct {
+		query *Table
+		want  string
+	}{
+		{table.WhereDay("ctime", ""), `WhereDay 字段 "ctime"，day=""`},
+		{table.WhereDay("ctime", "2026-02-30"), `WhereDay 字段 "ctime"，day="2026-02-30"`},
+		{table.WhereMonth("utime", "2026-13"), `WhereMonth 字段 "utime"，month="2026-13"`},
+		{table.WhereMonth("utime", "2026-05\n"), `WhereMonth 字段 "utime"，month="2026-05\n"`},
+		{table.WherePeriod("ctime", "bad", ""), `WherePeriod 字段 "ctime"，st="bad"，et=""，起始时间解析失败`},
+		{table.WherePeriod("ctime", "2026-05", "bad"), `WherePeriod 字段 "ctime"，st="2026-05"，et="bad"，结束时间解析失败`},
+		{table.WherePeriod("ctime", "2026", "2026-05"), `WherePeriod 字段 "ctime"，st="2026"，et="2026-05"，时间格式错误，起止时间精度不一致`},
+	} {
+		_, err := tt.query.RowsMapE()
+		if !errors.Is(err, ErrArgs) || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("错误信息 %v 应包含 %q", err, tt.want)
+		}
+	}
+}
+
+func TestSearchKeepsFirstBuildError(t *testing.T) {
+	db, driver := txTestDatabase(t)
+	base := db.Table("user")
+	invalid := base.WherePeriod("ctime", "2026-02-01", "2026-02-30")
+	want := invalid.Err()
+	var parseErr *time.ParseError
+	if !errors.Is(want, ErrArgs) || !errors.As(want, &parseErr) || !strings.Contains(want.Error(), "结束时间") {
+		t.Fatalf("未保留结束时间的解析错误 %v", want)
+	}
+	query := invalid.MustIn("id").WhereMonth("utime", "bad").WithContext(t.Context())
+	if query.Err() != want || base.Err() != nil {
+		t.Fatalf("派生查询应保留第一次错误，原查询不受影响 %v，%v", query.Err(), base.Err())
+	}
+	if err := base.MustIn("id").WhereDay("ctime", "bad").Err(); !errors.Is(err, ErrArgs) {
+		t.Fatalf("空 MustIn 不应掩盖后续构造错误 %v", err)
+	}
+	if _, err := query.RowMapContext(t.Context()); err != want {
+		t.Fatalf("RowMapContext 返回 %v", err)
+	}
+	if _, err := query.RowsMapContext(t.Context()); err != want {
+		t.Fatalf("RowsMapContext 返回 %v", err)
+	}
+	driver.queryErr = errors.New("模拟查询失败")
+	if _, err := base.RowMapE(); err != driver.queryErr || base.Err() != nil {
+		t.Fatalf("执行错误不应写入查询条件，执行错误 %v，构造错误 %v", err, base.Err())
+	}
+}
+
+func TestTransactionInvalidTimeFilter(t *testing.T) {
+	db, driver := txTestDatabase(t)
+	query := db.Table("user").WhereDay("ctime", "2026-02-30")
+	want := query.Err()
+	err := db.Transaction(func(tx *Tx) error {
+		bound := query.WithTx(tx).WhereID(1)
+		if row, err := bound.RowMap(); err != want || row != nil {
+			t.Fatalf("事务 RowMap 返回 %v，错误 %v", row, err)
+		}
+		if rows, err := bound.RowsMap(); err != want || rows != nil {
+			t.Fatalf("事务 RowsMap 返回 %v，错误 %v", rows, err)
+		}
+		return bound.Struct(&User{})
+	})
+	if err != want || !errors.Is(err, ErrArgs) || len(driver.calls) != 2 || driver.calls[0].query != "BEGIN" || driver.calls[1].query != "ROLLBACK" {
+		t.Fatalf("事务回调返回构造错误时应直接回滚，实际调用 %v，错误 %v", driver.calls, err)
+	}
+}
+
 func TestTableWhereHelpersBuildExpectedSQL(t *testing.T) {
 	table := newUnitTableWithDB("user", map[string][]string{
 		"user": {"id", "name", "created_at", "age", "is_deleted"},
@@ -489,7 +606,7 @@ func TestTableWhereHelpersBuildExpectedSQL(t *testing.T) {
 			wantArgs:  []any{"2026-05-01 00:00:00", "2026-06-01 00:00:00"},
 		},
 		{
-			name:      "WherePeriod invalid",
+			name:      "WherePeriod empty",
 			table:     table.WherePeriod("created_at", "", ""),
 			wantQuery: "SELECT * FROM `user`",
 			wantArgs:  nil,

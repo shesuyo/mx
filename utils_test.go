@@ -338,48 +338,30 @@ func TestMapsToCRUDRows(t *testing.T) {
 }
 
 func TestWhereTimeParse(t *testing.T) {
-	type args struct {
-		field  string
-		ts     string
-		years  int
-		months int
-		days   int
+	if got := WhereTimeParse("ctime", "2024-02-29", 0, 0, 1); got != "(ctime >= '2024-02-29 00:00:00' AND ctime < '2024-03-01 00:00:00')" {
+		t.Fatalf("闰日范围错误 %q", got)
 	}
-	tests := []struct {
-		name string
-		args args
-		want string
-	}{}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := WhereTimeParse(tt.args.field, tt.args.ts, tt.args.years, tt.args.months, tt.args.days); got != tt.want {
-				t.Errorf("WhereTimeParse() = %v, want %v", got, tt.want)
-			}
-		})
+	for _, ts := range []string{"", "2026-02-29", "2026-13", "2026-12-08T12:00:00Z"} {
+		if got := WhereTimeParse("ctime", ts, 0, 0, 1); got != "1 = 0" {
+			t.Errorf("无效时间 %q 生成了条件 %q", ts, got)
+		}
 	}
 }
 
 func Test_timeParse(t *testing.T) {
-	type args struct {
-		ts string
+	const full = "2026-12-08 12:34:56"
+	for n := 0; n <= len(full); n++ {
+		ts := full[:n]
+		_, err := timeParse(ts)
+		valid := n == 4 || n == 7 || n == 10 || n == 13 || n == 16 || n == 19
+		if (err == nil) != valid {
+			t.Errorf("时间 %q 的解析结果与预期不符，错误 %v", ts, err)
+		}
 	}
-	tests := []struct {
-		name    string
-		args    args
-		want    time.Time
-		wantErr bool
-	}{}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := timeParse(tt.args.ts)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("timeParse() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("timeParse() = %v, want %v", got, tt.want)
-			}
-		})
+	for _, ts := range []string{full + "Z", full + ".123456", "2026-02-30", "时间格式不正确"} {
+		if _, err := timeParse(ts); err == nil {
+			t.Errorf("无效时间 %q 应返回错误", ts)
+		}
 	}
 }
 
@@ -403,6 +385,11 @@ func Test_periodParse(t *testing.T) {
 		{"", args{"1997-1", ""}, "", "", true},
 		{"", args{"1997-1-1", ""}, "", "", true},
 		{"", args{"1997-1-11", ""}, "", "", true},
+		{"起始时间超长", args{"2026-12-08T12:00:00Z", ""}, "", "", true},
+		{"结束时间超长", args{"2026-12-08", "2026-12-08 23:59:59.999"}, "", "", true},
+		{"起始日期不存在", args{"2026-02-29", "2026-03-01"}, "", "", true},
+		{"结束日期不存在", args{"2026-02-01", "2026-02-30"}, "", "", true},
+		{"跨年", args{"2026-12-31 23:59:59", ""}, "2026-12-31 23:59:59", "2027-01-01 00:00:00", false},
 		{"1997@", args{"1997", ""}, "1997-01-01 00:00:00", "1998-01-01 00:00:00", false},
 		{"1997@", args{"1997", "1997"}, "1997-01-01 00:00:00", "1998-01-01 00:00:00", false},
 		{"1997@", args{"1997", "1998"}, "1997-01-01 00:00:00", "1999-01-01 00:00:00", false},

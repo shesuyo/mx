@@ -502,13 +502,17 @@ func (t *Table) WhereTime(field string, tm Time) *Table {
 	return nt
 }
 
-// WherePeriod  [st,et)
+// WherePeriod  [st,et), st,et同时为空不处理
 func (t *Table) WherePeriod(field, st, et string) *Table {
-	sp, ep, err := periodParse(st, et)
-	if err != nil {
+	if st == "" && et == "" {
 		return t
 	}
-	return t.Clone().Search.Where(fmt.Sprintf("%s >= ? AND %s < ?", field, field), sp, ep).table
+	sp, ep, err := periodParse(st, et)
+	if err != nil {
+		err = fmt.Errorf("%w：WherePeriod 字段 %q，st=%q，et=%q，%w", ErrArgs, field, st, et, err)
+		return t.Clone().Search.skipQuery(err).table
+	}
+	return t.Where(fmt.Sprintf("%s >= ? AND %s < ?", field, field), sp, ep)
 }
 
 // WhereStartEndDay DATE_FORMAT(field, '%Y-%m-%d') >= startTime AND DATE_FORMAT(field, '%Y-%m-%d') <= endTime
@@ -562,14 +566,24 @@ func (t *Table) WhereToday(field string) *Table {
 	return t.WhereDay(field, time.Now().Format("2006-01-02"))
 }
 
-// WhereDay DATE_FORMAT(field, '%Y-%m-%d') = day
+// WhereDay 按天筛选，时间无效时跳过查询。
 func (t *Table) WhereDay(field, day string) *Table {
-	return t.Clone().Search.Where(WhereTimeParse(field, day, 0, 0, 1)).table
+	query, err := timeCondition(field, day, 0, 0, 1)
+	if err != nil {
+		err = fmt.Errorf("%w：WhereDay 字段 %q，day=%q，%w", ErrArgs, field, day, err)
+		return t.Clone().Search.skipQuery(err).table
+	}
+	return t.Where(query)
 }
 
-// WhereMonth DATE_FORMAT(field, '%Y-%m') = month
+// WhereMonth 按月筛选，时间无效时跳过查询。
 func (t *Table) WhereMonth(field, month string) *Table {
-	return t.Clone().Search.Where(WhereTimeParse(field, month, 0, 1, 0)).table
+	query, err := timeCondition(field, month, 0, 1, 0)
+	if err != nil {
+		err = fmt.Errorf("%w：WhereMonth 字段 %q，month=%q，%w", ErrArgs, field, month, err)
+		return t.Clone().Search.skipQuery(err).table
+	}
+	return t.Where(query)
 }
 
 // WhereBeforeToday DATE_FORMAT(field, '%Y-%m-%d') < {today}
@@ -914,6 +928,9 @@ func (ms *ModelStruct) setSlice(t *Table, cols map[string]int, datas [][][]byte,
 
 // Struct 只接受 *T 和 *[]T，T 为结构体，不自动查询关联。
 func (t *Table) Struct(v any) error {
+	if t.err != nil {
+		return t.err
+	}
 	ms, err := NewModelStruct(v)
 	if err != nil {
 		fmt.Println("Struct 报错啦", err)
@@ -928,14 +945,7 @@ func (t *Table) Struct(v any) error {
 
 // StructContext 使用 V2 查询，只接受 *T 和 *[]T，T 为结构体。
 func (t *Table) StructContext(ctx context.Context, v any) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if t.noNeedQuery {
-		return (&SQLRowsV2{}).Struct(v)
-	}
-	query, args := t.Search.parseContext(ctx)
-	return t.QueryContext(ctx, query, args...).Struct(v)
+	return t.queryRowsContext(ctx).Struct(v)
 }
 
 type structFieldPlan struct {
@@ -1148,7 +1158,7 @@ func (r *SQLRows) logStructParseError(method string, rt reflect.Type, err *struc
 // ToStruct auto query
 func (t *Table) ToStruct(v any) (err error) {
 	if t.noNeedQuery {
-		return nil
+		return t.err
 	}
 	s := t.Search.Clone()
 	query, args := s.Parse()

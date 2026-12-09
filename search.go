@@ -80,6 +80,12 @@ type Search struct {
 	args        []any
 	raw         bool
 	noNeedQuery bool
+	err         error
+}
+
+// Err 返回构造查询条件时遇到的第一个错误，不执行查询，也不记录执行阶段的错误。
+func (s *Search) Err() error {
+	return s.err
 }
 
 // snapshot 复制当前查询。指定了查询字段时，复制期间加读锁，避免 Parse 同时修改 JOIN 条件。
@@ -155,14 +161,21 @@ func (s *Search) In(field string, args ...any) *Search {
 	return s.inValues(field, args)
 }
 
+func (s *Search) skipQuery(err error) *Search {
+	s.noNeedQuery = true
+	if s.err == nil {
+		s.err = err
+	}
+	return s
+}
+
 // MustIn 添加 field IN (...) 条件，空参数或空切片时标记为无需查询。
 func (s *Search) MustIn(field string, args ...any) *Search {
 	if len(args) == 1 {
 		args = expandSlice(args[0])
 	}
 	if len(args) == 0 {
-		s.noNeedQuery = true
-		return s
+		return s.skipQuery(nil)
 	}
 	return s.inValues(field, args)
 }
@@ -448,6 +461,17 @@ func (s *Search) RowMap() RowMap {
 	return s.queryRow().RowMap()
 }
 
+func (s *Search) queryRowsContext(ctx context.Context) *SQLRowsV2 {
+	if err := ctx.Err(); err != nil {
+		return &SQLRowsV2{err: err}
+	}
+	if s.noNeedQuery {
+		return &SQLRowsV2{err: s.err}
+	}
+	query, args := s.parseContext(ctx)
+	return s.table.QueryContext(ctx, query, args...)
+}
+
 // RowMapE 底层新版v2实现
 func (s *Search) RowMapE() (RowMap, error) {
 	return s.RowMapContext(s.table.requestContext())
@@ -455,14 +479,7 @@ func (s *Search) RowMapE() (RowMap, error) {
 
 // RowMapContext 底层新版v2实现
 func (s *Search) RowMapContext(ctx context.Context) (RowMap, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if s.noNeedQuery {
-		return RowMap{}, nil
-	}
-	query, args := s.parseContext(ctx)
-	return s.table.QueryContext(ctx, query, args...).RowMap()
+	return s.queryRowsContext(ctx).RowMap()
 }
 
 // Explain 执行 EXPLAIN 查询并返回解析后的执行计划；debug 为 true 时打印 SQL 信息。
@@ -510,14 +527,7 @@ func (s *Search) RowsMapE() (RowsMap, error) {
 
 // RowsMapContext 底层新版v2实现；失败时不返回部分结果。
 func (s *Search) RowsMapContext(ctx context.Context) (RowsMap, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if s.noNeedQuery {
-		return RowsMap{}, nil
-	}
-	query, args := s.parseContext(ctx)
-	return s.table.QueryContext(ctx, query, args...).RowsMap()
+	return s.queryRowsContext(ctx).RowsMap()
 }
 
 // RowMapInterface 执行查询并返回第一行 interface 键值映射；无需查询时返回空 RowMapInterface。
@@ -582,7 +592,7 @@ func (s *Search) Bool(args ...string) bool {
 // Finds 执行查询并将结果填充到传入结构体或结构体切片中。
 func (s *Search) Finds(v any) error {
 	if s.noNeedQuery {
-		return nil
+		return s.err
 	}
 	query, args := s.Parse()
 	return s.table.FindAll(v, append([]any{query}, args...)...)
