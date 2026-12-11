@@ -113,7 +113,7 @@ func (c *txTestConn) QueryContext(ctx context.Context, q string, args []driver.N
 	}
 	switch {
 	case q == columnsQuery:
-		return crudRowsFor([]string{"COLUMN_NAME"}, []driver.Value{"id"}), nil
+		return crudRowsFromValues([]string{"COLUMN_NAME"}, [][]driver.Value{{"id"}, {"name"}}), nil
 	case strings.Contains(q, "COUNT(*)"):
 		return crudRowsFor([]string{"total"}, []driver.Value{c.d.count}), nil
 	case q == "SELECT empty":

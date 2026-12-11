@@ -625,6 +625,98 @@ func TestDataBaseConnectionBranches(t *testing.T) {
 	}
 }
 
+func TestTableLoadsMissingColumns(t *testing.T) {
+	db, d := txTestDatabase(t)
+	table := db.Table("orders")
+	if table.Name() != "orders" || table.table != table || !table.Columns.HaveColumn("name") || !db.HaveTable("orders") {
+		t.Fatalf("首次获取表时未补齐字段，得到 %v", table.Columns)
+	}
+	if !db.Table("orders").HaveColumn("id") || len(d.calls) != 1 || d.calls[0].query != columnsQuery {
+		t.Fatalf("再次获取表应复用字段，实际调用 %v", d.calls)
+	}
+}
+
+func TestColumnLookupRefreshesExistingTables(t *testing.T) {
+	db, d := txTestDatabase(t)
+	want := errors.New("字段查询失败")
+	d.queryErr = want
+	table := db.Table("orders")
+	clone := table.WhereID(1)
+	other := db.WithContext(t.Context()).Table("orders")
+	model := crudSaveModel{Name: "alice"}
+	if _, err := clone.Save(&model); !errors.Is(err, want) || db.HaveTable("orders") || d.committed != 0 {
+		t.Fatalf("字段查询失败时不应写入或标记为已缓存，错误 %v，调用 %v", err, d.calls)
+	}
+
+	d.queryErr = nil
+	d.calls = nil
+	assertParsed(t, other.Fields("name"), "SELECT `orders`.`name` FROM `orders`", nil)
+	for _, existing := range []*Table{table, clone, other} {
+		if !existing.Columns.HaveColumn("name") || !existing.HaveColumn("id") {
+			t.Fatalf("旧表未获得补查的字段 %v", existing.Columns)
+		}
+	}
+	if _, err := table.Save(&model); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clone.Save(&model); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.calls) != 3 || d.calls[0].query != columnsQuery {
+		t.Fatalf("补查一次后应直接插入和更新，实际调用 %v", d.calls)
+	}
+	for _, call := range d.calls[1:] {
+		if !strings.Contains(call.query, "`name`") || len(call.args) == 0 || call.args[0].Value != model.Name {
+			t.Fatalf("写入遗漏了 name，实际调用 %v", call)
+		}
+	}
+}
+
+func TestConcurrentColumnLookup(t *testing.T) {
+	db, _ := txTestDatabase(t)
+	db.Driver = "mysql"
+	table := db.Table("orders")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 16 {
+		handle := table.WithContext(t.Context())
+		wg.Go(func() {
+			<-start
+			if !handle.HaveColumn("name") || !handle.HaveColumn("id") {
+				t.Error("并发补查后缺少字段")
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if len(table.Columns) != 2 || !db.HaveTable("orders") {
+		t.Fatalf("补查后字段缓存不完整 %v", table.Columns)
+	}
+}
+
+func TestStructWritesRequireColumns(t *testing.T) {
+	db, d := txTestDatabase(t)
+	delete(db.tableColumns, "user")
+	want := errors.New("字段查询失败")
+	d.queryErr = want
+	if _, err := db.Create(&crudSaveModel{Name: "alice"}); !errors.Is(err, want) {
+		t.Fatalf("Create 未返回字段查询错误 %v", err)
+	}
+	if err := db.Update(&crudSaveModel{ID: 1, Name: "bob"}); !errors.Is(err, want) {
+		t.Fatalf("Update 未返回字段查询错误 %v", err)
+	}
+	if len(d.calls) != 2 || d.committed != 0 || db.HaveTable("user") {
+		t.Fatalf("字段查询失败后不应写入，实际调用 %v", d.calls)
+	}
+	d.queryErr = nil
+	if _, err := db.Create(&crudSaveModel{Name: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.calls) != 4 || len(d.calls[3].args) != 1 || d.calls[3].args[0].Value != "alice" {
+		t.Fatalf("重试未写入 name，实际调用 %v", d.calls)
+	}
+}
+
 func TestColumnCacheScopedToSchema(t *testing.T) {
 	calls := 0
 	newDB := func(schema string) *DataBase {
@@ -663,6 +755,9 @@ func TestColumnCacheScopedToSchema(t *testing.T) {
 		if db.HaveTable("orders") || calls != i {
 			t.Fatalf("空结果应仅在本次解析中复用，第 %d 次解析后累计查询 %d 次", i, calls)
 		}
+	}
+	if _, err := query.Save(&crudSaveModel{Name: "alice"}); err == nil || !strings.Contains(err.Error(), "orders") || db.HaveTable("orders") || calls != 3 {
+		t.Fatalf("未查到字段时应拒绝写入并允许重试，错误 %v，查询 %d 次", err, calls)
 	}
 	calls = 0
 	db = newDB("")

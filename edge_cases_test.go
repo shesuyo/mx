@@ -153,30 +153,8 @@ func TestEdgeDataBaseStructCRUDErrors(t *testing.T) {
 	}
 }
 
-func TestEdgeTableMetadataAndCreateOrUpdateError(t *testing.T) {
+func TestEdgeCreateOrUpdateError(t *testing.T) {
 	db := resetCRUDStubDB(t)
-
-	crudMu.Lock()
-	crudCountValue = "1"
-	crudMu.Unlock()
-	ghost := db.Table("ghost")
-	if ghost.Name() != "ghost" || ghost.Search == nil || ghost.table != ghost {
-		t.Fatalf("Table missing metadata = %#v", ghost)
-	}
-	crudMu.Lock()
-	queries := append([]string(nil), crudQueries...)
-	crudMu.Unlock()
-	sawTableCheck := false
-	for _, query := range queries {
-		if strings.Contains(query, "information_schema.tables") {
-			sawTableCheck = true
-			break
-		}
-	}
-	if !sawTableCheck {
-		t.Fatalf("Table missing metadata queries = %#v, want information_schema.tables check", queries)
-	}
-
 	table := db.Table("user")
 	crudMu.Lock()
 	crudCountValue = "1"

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -198,36 +199,38 @@ func (db *DataBase) HaveTable(tablename string) bool {
 }
 
 func (db *DataBase) haveTablename(tableName string) bool {
-	db.mm.RLock()
-	defer db.mm.RUnlock()
-	_, ok := db.tableColumns[tableName]
+	_, ok := db.cachedColumns(tableName)
 	return ok
 }
 
 // getColumns 返回表的字段信息。缓存里没有时，从数据库读取并放入缓存。
 func (db *DataBase) getColumns(tableName string) Columns {
-	return db.getColumnsContext(db.requestContext(), tableName)
+	cols, _ := db.getColumnsContext(db.requestContext(), tableName)
+	return cols
 }
 
-func (db *DataBase) getColumnsContext(ctx context.Context, tableName string) Columns {
+func (db *DataBase) getColumnsContext(ctx context.Context, tableName string) (Columns, error) {
 	if names, ok := db.cachedColumns(tableName); ok {
-		return names
+		return names, nil
 	}
 	if db.Schema == "" {
-		return nil
+		return nil, nil
 	}
 	rows, err := db.QueryContext(ctx, columnsQuery, db.Schema, tableName).RowsMap()
 	if err != nil || len(rows) == 0 {
-		return nil // 查不到字段时不写入缓存，避免 HaveTable 误判表已存在。
+		return nil, err
 	}
 	cols := columnsFromRows(rows)
 	db.mm.Lock()
 	defer db.mm.Unlock()
-	if names, ok := db.tableColumns[tableName]; ok {
-		return names
+	if shared := db.tableColumns[tableName]; shared != nil {
+		if len(shared) == 0 {
+			maps.Copy(shared, cols)
+		}
+		return shared, nil
 	}
 	db.tableColumns[tableName] = cols
-	return cols
+	return cols, nil
 }
 
 // 初始化和按表补查都限定当前数据库，避免混入其他库的同名表字段。
@@ -237,8 +240,11 @@ const columnsQuery = schemaColumnsQuery + " AND TABLE_NAME = ?"
 func (db *DataBase) cachedColumns(tableName string) (Columns, bool) {
 	db.mm.RLock()
 	defer db.mm.RUnlock()
-	cols, ok := db.tableColumns[tableName]
-	return cols, ok
+	cols := db.tableColumns[tableName]
+	if len(cols) == 0 {
+		return nil, false
+	}
+	return cols, true
 }
 
 func columnsFromRows(rows RowsMap) Columns {
@@ -259,12 +265,11 @@ func columnsFromRows(rows RowsMap) Columns {
 
 // Table 返回一个Table
 func (db *DataBase) Table(tableName string) *Table {
-	if db.Driver == "" && db.Schema != "" && !db.HaveTable(tableName) {
-		count := db.Query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?", db.Schema, tableName).Int()
-		if count > 0 {
-			log.Printf("MX WARNING:%s表%s缓存不存在。", db.Schema, tableName)
-		}
-	}
+	return db.newTable(tableName, db.Driver == "")
+}
+
+// 结构体写入在映射字段时补查，以便直接返回查询错误。
+func (db *DataBase) newTable(tableName string, loadColumns bool) *Table {
 	table := new(Table)
 	table.DataBase = db
 	table.tableName = tableName
@@ -272,9 +277,19 @@ func (db *DataBase) Table(tableName string) *Table {
 		table:     table,
 		tableName: tableName,
 	}
-	db.mm.RLock()
-	table.Columns = db.tableColumns[tableName]
-	db.mm.RUnlock()
+	if loadColumns {
+		table.Columns = db.getColumns(tableName)
+	} else {
+		table.Columns, _ = db.cachedColumns(tableName)
+	}
+	if table.Columns == nil && db.Schema != "" {
+		db.mm.Lock()
+		if db.tableColumns[tableName] == nil {
+			db.tableColumns[tableName] = make(Columns)
+		}
+		table.Columns = db.tableColumns[tableName]
+		db.mm.Unlock()
+	}
 	return table
 }
 
@@ -385,18 +400,13 @@ func (db *DataBase) Create(obj any) (int, error) {
 	if err := callModelHook(v, BeforeCreate); err != nil {
 		return 0, err
 	}
-	table := db.Table(tableName)
+	table := db.newTable(tableName, false)
 	m, err := structToMap(v, table, nil)
 	if err != nil {
 		return 0, err
 	}
-	for k, v := range m {
-		if k == "id" && v == "" {
-			delete(m, "id")
-		}
-		if table.Columns[k].DataType == "datetime" && v == "" {
-			delete(m, k)
-		}
+	if m["id"] == "" {
+		delete(m, "id")
 	}
 	id, err := table.Create(m)
 	if err != nil {
@@ -496,7 +506,7 @@ func (db *DataBase) Update(obj any) error {
 		return err
 	}
 	tableName := getStructDBName(v)
-	table := db.Table(tableName)
+	table := db.newTable(tableName, false)
 	m, err := structToMap(v, table, nil)
 	if err != nil {
 		return err
@@ -634,10 +644,8 @@ func (db *DataBase) connection(target string, got reflect.Value) ([]any, bool) {
 
 	//fmt.Println(ttn, gtn)
 
-	db.mm.RLock()
-	gtnCols := db.tableColumns[gtn]
-	ttnCols := db.tableColumns[ttn]
-	db.mm.RUnlock()
+	gtnCols, _ := db.cachedColumns(gtn)
+	ttnCols, _ := db.cachedColumns(ttn)
 
 	if gtnCols.HaveColumn(ttn + "_id") {
 		// got: question_option question_id
@@ -670,9 +678,7 @@ func (db *DataBase) connection(target string, got reflect.Value) ([]any, bool) {
 	}
 
 	if ctn != "" {
-		db.mm.RLock()
-		ctnCols := db.tableColumns[ctn]
-		db.mm.RUnlock()
+		ctnCols, _ := db.cachedColumns(ctn)
 		if ctnCols.HaveColumn(gtn+"_id") && ctnCols.HaveColumn(ttn+"_id") {
 			//			return db.RowSQL(fmt.Sprintf("SELECT `%s`.* FROM `%s` LEFT JOIN %s ON %s.%s = %s.%s WHERE %s.%s = ?", ttn, ttn, ctn, ctn, ttn+"_id", ttn, "id", ctn, gtn+"_id"),
 			//				got.FieldByName("id").Interface())

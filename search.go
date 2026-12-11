@@ -200,10 +200,8 @@ func (s *Search) Joins(tablename string, condition ...string) *Search {
 	if len(condition) == 1 {
 		s.joinConditions = append(s.joinConditions, JoinCon{TableName: tablename, Condition: condition[0]})
 	} else {
-		s.table.mm.RLock()
-		joinCols := s.table.tableColumns[tablename]
-		mainCols := s.table.tableColumns[s.tableName]
-		s.table.mm.RUnlock()
+		joinCols, _ := s.table.cachedColumns(tablename)
+		mainCols, _ := s.table.cachedColumns(s.tableName)
 		if joinCols.HaveColumn(s.tableName + "id") {
 			s.joinConditions = append(s.joinConditions, JoinCon{TableName: tablename, Condition: fmt.Sprintf("%s.%s = %s.id", tablename, s.tableName+"id", s.tableName)})
 		} else if joinCols.HaveColumn(s.tableName + "_id") {
@@ -274,7 +272,10 @@ func (s *Search) Parse() (string, []any) {
 // parseContext 在查询副本上生成 SQL，读取未缓存的字段时也使用本次请求的上下文。
 func (s *Search) parseContext(ctx context.Context) (string, []any) {
 	work := s.snapshot()
-	return work.parse(func(name string) Columns { return s.table.getColumnsContext(ctx, name) })
+	return work.parse(func(name string) Columns {
+		cols, _ := s.table.getColumnsContext(ctx, name)
+		return cols
+	})
 }
 
 // 单个条件保留原文，多个条件分别加括号，避免 OR 改变其他条件的作用范围。

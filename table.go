@@ -19,7 +19,7 @@ type Table struct {
 	*DataBase
 	*Search
 	tableName string
-	Columns   Columns
+	Columns   Columns // 与同表副本共享，首次补查期间请用 HaveColumn 判断字段。
 	indexs    map[string]Indexs
 }
 
@@ -30,7 +30,15 @@ func (t *Table) Name() string {
 
 // HaveColumn 是否有这个列
 func (t *Table) HaveColumn(key string) bool {
-	return t.Columns.HaveColumn(key)
+	cols, _ := t.columns()
+	return cols.HaveColumn(key)
+}
+
+func (t *Table) columns() (Columns, error) {
+	if t.DataBase == nil || t.Schema == "" {
+		return t.Columns, nil
+	}
+	return t.getColumnsContext(t.requestContext(), t.tableName)
 }
 
 // UpdateTime 查找表的更新时间
@@ -174,13 +182,8 @@ func (t *Table) Save(obj any, args ...any) (rsp *SaveResp, err error) {
 			return rsp, err
 		}
 		if isCreate {
-			for k, v := range m {
-				if k == "id" && (v == "" || v == 0) {
-					delete(m, "id")
-				}
-				if (t.Columns[k].DataType == "datetime" || t.Columns[k].DataType == "date") && v == "" {
-					delete(m, k)
-				}
+			if m["id"] == "" || m["id"] == 0 {
+				delete(m, "id")
 			}
 			id, err := t.Create(m)
 			if err != nil {

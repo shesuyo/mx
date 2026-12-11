@@ -181,12 +181,19 @@ func getTags(t reflect.Type) []string {
 
 // structToMap 提取当前表可写入的结构体字段。
 func structToMap(v reflect.Value, table *Table, omit map[string]bool) (map[string]any, error) {
+	cols, err := table.columns()
+	if err != nil {
+		return nil, fmt.Errorf("mx: 读取表 %q 的字段失败: %w", table.Name(), err)
+	}
+	if len(cols) == 0 {
+		return nil, fmt.Errorf("mx: 未获取到表 %q 的字段，无法写入结构体", table.Name())
+	}
 	v = reflect.Indirect(v)
 	tags := getTags(v.Type())
 	m := make(map[string]any, len(tags))
 
 	for i, name := range tags {
-		column, ok := table.Columns[name]
+		column, ok := cols[name]
 		if name == "" || !ok || omit[name] {
 			continue
 		}
