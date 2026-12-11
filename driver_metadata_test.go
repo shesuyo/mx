@@ -353,6 +353,19 @@ func TestSearchAdditionalBranches(t *testing.T) {
 	}
 }
 
+func TestEachAddTableStringSkipsEmptyRows(t *testing.T) {
+	db, d := txTestDatabase(t)
+	table := db.Table("user")
+	var nilRows RowsMap
+	emptyRows := RowsMap{}
+	for _, rows := range []*RowsMap{&emptyRows, &nilRows, nil} {
+		rows.EachAddTableString(table, "uid", "id", "name", "user_name")
+		if len(d.calls) != 0 {
+			t.Fatalf("空列表不应查询关联表，实际调用 %v", d.calls)
+		}
+	}
+}
+
 func TestTableBatchDebugCountAndEachAddTableString(t *testing.T) {
 	db := resetCRUDStubDB(t)
 	table := db.Table("user")

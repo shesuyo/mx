@@ -696,7 +696,7 @@ func (rm RowsMap) First() RowMap {
 // rowmapfield tablefield tablefield rowmapfield
 func (rm *RowsMap) EachAddTableString(table *Table, args ...string) {
 	argsLen := len(args)
-	if argsLen < 4 || argsLen%2 != 0 {
+	if rm == nil || len(*rm) == 0 || argsLen < 4 || argsLen%2 != 0 {
 		return
 	}
 	fiels := []string{args[1]}
