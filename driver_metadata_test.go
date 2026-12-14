@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -803,15 +804,19 @@ func TestDatabaseMetadataAndInitErrorBranches(t *testing.T) {
 		t.Fatalf("getColumns did not cache result: %#v", db.tableColumns)
 	}
 
-	// 当前仓库没有注册这些驱动，NewDataBase 应在 sql.Open 阶段返回错误。
+	// 模拟驱动在 Ping 时失败，synctest 会检查连接池的后台协程是否退出。
 	for _, dsn := range []string{"postgres://unit", "dm://unit", "db2://unit", "sqlserver://unit"} {
 		t.Run(dsn, func(t *testing.T) {
-			if got, err := NewDataBase(dsn, Config{Timeout: time.Millisecond}); err == nil {
-				if got != nil && got.DB() != nil {
+			synctest.Test(t, func(t *testing.T) {
+				got, err := NewDataBase(dsn, Config{Timeout: time.Second})
+				if got != nil {
 					_ = got.DB().Close()
+					t.Fatal("初始化失败时不应返回数据库实例")
 				}
-				t.Fatalf("NewDataBase(%q) error = nil", dsn)
-			}
+				if err == nil || err.Error() != "prefix ping failed" {
+					t.Fatalf("未返回模拟驱动的 Ping 错误，得到 %v", err)
+				}
+			})
 		})
 	}
 	if got, err := NewDataBase("bad mysql dsn", Config{Timeout: time.Millisecond}); err == nil {
@@ -827,7 +832,11 @@ func TestDatabaseMetadataAndInitErrorBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer slow.Close()
-	if err := checkDBInitContext(slow, Config{Timeout: time.Millisecond}); err == nil {
-		t.Fatalf("checkDBInitContext slow ping error = nil")
+	if err := checkDBInitContext(slow, Config{Timeout: time.Millisecond}); err == nil || err.Error() != "连接超时" {
+		t.Fatalf("初始化超时错误不符，得到 %v", err)
+	}
+	if conn, err := slow.Conn(t.Context()); err == nil {
+		_ = conn.Close()
+		t.Fatal("初始化超时后仍能从连接池获取连接")
 	}
 }

@@ -179,6 +179,8 @@ func checkDBInitContext(db *sql.DB, conf Config) error {
 	defer cancel()
 
 	if err := db.PingContext(ctx); err != nil {
+		// 初始化失败时关闭db以释放连接
+		_ = db.Close()
 		if errors.Is(err, context.DeadlineExceeded) {
 			return errors.New("连接超时")
 		}
