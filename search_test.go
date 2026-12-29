@@ -382,6 +382,42 @@ func TestSearchFieldsGroupHavingAndWarping(t *testing.T) {
 	assertParsed(t, got, wantQuery, wantArgs)
 }
 
+func TestSearchFieldsPreservesExpressions(t *testing.T) {
+	table := newUnitTable("user", "id", "name", "age", "created_at")
+	for _, field := range []string{
+		"CASE WHEN age >= 18 THEN 'adult' ELSE 'minor' END",
+		"LAST_DAY(created_at) + INTERVAL 1 DAY",
+		"CAST(id AS CHAR) AS name",
+		"CASE WHEN age > 0 THEN 'a  b' ELSE 'c' END AS name",
+		"age + id",
+		"CONCAT('a  b', name) AS label",
+	} {
+		t.Run(field, func(t *testing.T) {
+			assertParsed(t, table.Fields("id", field), "SELECT `user`.`id`,"+field+" FROM `user`", nil)
+		})
+	}
+}
+
+func TestSearchFieldsAliasPreservesAutomaticJoin(t *testing.T) {
+	table := newUnitTableWithDB("user", map[string][]string{
+		"user":   {"id", "name", "weapon_id"},
+		"weapon": {"id", "name"},
+	})
+	for _, tc := range []struct{ name, sep string }{
+		{"uppercase", " AS "},
+		{"lowercase", " as "},
+		{"mixed case with spaces", "  As  "},
+		{"tabs", "\tAS\t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := table.Fields("weapon.name" + tc.sep + "name")
+			want := "SELECT `weapon`.`name`" + tc.sep + "name FROM `user` LEFT JOIN weapon ON user.weapon_id = weapon.id"
+			assertParsed(t, query, want, nil)
+		})
+	}
+	assertParsed(t, table.Fields("distinct  id as uid"), "SELECT distinct  `user`.`id` as uid FROM `user`", nil)
+}
+
 func TestSearchJoinsAutoDetectsRelationshipDirections(t *testing.T) {
 	tests := []struct {
 		name      string

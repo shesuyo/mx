@@ -381,25 +381,28 @@ func (s *Search) parse(columns func(string) Columns) (string, []any) {
 // warpField 给能识别的字段加上反引号，并返回表名和字段名。
 // 例如 DISTINCT user.id AS uid，只处理其中的 user.id。
 func (s *Search) warpField(field string, columns func() Columns) (warpStr string, tablename string, fieldname string) {
-	if strings.Contains(field, " ") {
-		if strings.Contains(field, "AS") {
-			sp := strings.Split(field, " ")
-			for i := range sp {
-				if sp[i] == "AS" {
-					sp[i-1], tablename, fieldname = s.warpFieldSingle(sp[i-1], columns)
-					warpStr = strings.Join(sp, " ")
-					break
-				}
-			}
-		} else {
-			sp := strings.Split(field, " ")
-			sp[len(sp)-1], tablename, fieldname = s.warpFieldSingle(sp[len(sp)-1], columns)
-			warpStr = strings.Join(sp, " ")
-		}
-	} else {
+	if !strings.ContainsAny(field, " \t\r\n") {
 		return s.warpFieldSingle(field, columns)
 	}
-	return
+
+	// 只解析 [DISTINCT] 字段 [AS 别名]，不把 CASE、CAST 等表达式中的 AS 当成别名。
+	parts := strings.Fields(field)
+	start := 0
+	if len(parts) > 1 && strings.EqualFold(parts[0], "DISTINCT") {
+		start = strings.Index(field, parts[0]) + len(parts[0])
+		parts = parts[1:]
+	}
+	if len(parts) == 0 || strings.Contains(parts[0], "(") {
+		return field, s.tableName, ""
+	}
+	if len(parts) > 1 && (len(parts) < 3 || !strings.EqualFold(parts[1], "AS")) {
+		return field, s.tableName, ""
+	}
+
+	// 只替换字段本身，保留原来的空白、别名和大小写。
+	start += strings.Index(field[start:], parts[0])
+	wrapped, tablename, fieldname := s.warpFieldSingle(parts[0], columns)
+	return field[:start] + wrapped + field[start+len(parts[0]):], tablename, fieldname
 }
 
 // warpFieldSingle 给能识别的字段加上表名和反引号。COUNT(*) 这类表达式按原样使用。
